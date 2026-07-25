@@ -16,7 +16,7 @@ log = logging.getLogger("cnl")
 GREEN_TRAY_ICON = None
 
 def load_tray_icon():
-    """LÃƒÂ¤dt icon.ico fÃƒÂ¼r Systray, Fallback: grÃƒÂ¼ner Kreis"""
+    """LÃƒÆ’Ã‚Â¤dt icon.ico fÃƒÆ’Ã‚Â¼r Systray, Fallback: grÃƒÆ’Ã‚Â¼ner Kreis"""
     global GREEN_TRAY_ICON
     try:
         from PIL import Image
@@ -24,15 +24,15 @@ def load_tray_icon():
         ico_path = os.path.join(base, "icon.ico")
         if os.path.exists(ico_path):
             img = Image.open(ico_path)
-            # Konvertiere zu RGBA falls nÃƒÂ¶tig
+            # Konvertiere zu RGBA falls nÃƒÆ’Ã‚Â¶tig
             if img.mode != 'RGBA':
                 img = img.convert('RGBA')
-            # Resize auf 64x64 fÃƒÂ¼r Systray
+            # Resize auf 64x64 fÃƒÆ’Ã‚Â¼r Systray
             img = img.resize((64, 64), Image.LANCZOS)
             return img
     except Exception as e:
         log.debug(f"icon.ico laden fehlgeschlagen: {e}")
-    # Fallback: grÃƒÂ¼ner Kreis
+    # Fallback: grÃƒÆ’Ã‚Â¼ner Kreis
     try:
         from PIL import Image, ImageDraw
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -79,9 +79,9 @@ def start_bridge_components(cfg):
     try:
         port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
         threading.Thread(target=port80_server.serve_forever, daemon=True).start()
-        log.info("ZusÃƒÆ’Ã‚Â¤tzlicher Listener auf 127.0.0.1:80")
+        log.info("ZusÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¤tzlicher Listener auf 127.0.0.1:80")
     except Exception as e:
-        log.debug(f"Port 80 nicht verfÃƒÆ’Ã‚Â¼gbar: {e}")
+        log.debug(f"Port 80 nicht verfÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼gbar: {e}")
 
     return server
 
