@@ -12,10 +12,220 @@ import urllib.request
 import urllib.error
 import tempfile
 import winreg
+import textwrap
 
 log = logging.getLogger("cnl")
 
-CURRENT_VERSION = "2.0.1.0"
+
+# ==================== TOAST NOTIFICATION SYSTEM ====================
+class ToastManager:
+    """Manages toast notifications with progress bar and stacking behavior."""
+    
+    _toasts = []  # List of active toast windows
+    _toast_width = 525  # 50% bigger than original 350
+    _toast_height = 180  # 50% bigger than original 120
+    _gap = 10  # Gap between toasts and from screen edges
+    
+    @classmethod
+    def _get_workarea_bottom(cls):
+        """Get the bottom of the work area (above taskbar)."""
+        try:
+            import ctypes
+            work_area = ctypes.wintypes.RECT()
+            ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work_area), 0)
+            return work_area.bottom
+        except Exception:
+            # Fallback: use screen height
+            return None
+    
+    @classmethod
+    def show_toast(cls, root, title, line1, line2, line3, duration=10, accent_color="#E6B002", bg_color="#193D43", fg_color="#DDF1F6"):
+        """Show a toast notification at bottom-right of screen."""
+        # Create toast window
+        toast = tk.Toplevel(root)
+        toast.overrideredirect(True)
+        toast.attributes("-topmost", True)
+        toast.attributes("-toolwindow", True)
+        toast.configure(bg=bg_color)
+        toast.attributes("-alpha", 0.0)  # Start invisible for fade-in
+        
+        screen_width = root.winfo_screenwidth()
+        
+        # Detect taskbar: use work area bottom if available
+        work_bottom = cls._get_workarea_bottom()
+        if work_bottom is not None:
+            screen_height = work_bottom
+        else:
+            screen_height = root.winfo_screenheight()
+        
+        # Stack from bottom
+        stack_index = len(cls._toasts)
+        x = screen_width - cls._toast_width - cls._gap  # 10px from right edge
+        y = screen_height - cls._gap - cls._toast_height - stack_index * (cls._toast_height + cls._gap)
+        
+        toast.geometry(f"{cls._toast_width}x{cls._toast_height}+{x}+{y}")
+        
+        # Build UI (kein update_idletasks, um Rekursion zu vermeiden)
+        title_frame = tk.Frame(toast, bg=bg_color, height=32)
+        title_frame.pack(fill="x", padx=14, pady=(10, 4))
+        title_frame.pack_propagate(False)
+        
+        tk.Label(title_frame, text=title, bg=bg_color, fg=accent_color,
+                 font=("Segoe UI", 12, "bold")).pack(side="left")
+        
+        close_btn = tk.Label(title_frame, text="✕", bg=bg_color, fg=fg_color,
+                             font=("Segoe UI", 12), cursor="hand2")
+        close_btn.pack(side="right")
+        close_btn.bind("<Button-1>", lambda e: cls._dismiss_toast(toast))
+        close_btn.bind("<Enter>", lambda e: close_btn.config(fg=accent_color))
+        close_btn.bind("<Leave>", lambda e: close_btn.config(fg=fg_color))
+        
+        content_frame = tk.Frame(toast, bg=bg_color)
+        content_frame.pack(fill="x", padx=14, pady=4)
+        
+        tk.Label(content_frame, text=line1, bg=bg_color, fg=fg_color,
+                 font=("Segoe UI", 11), anchor="w", wraplength=500, justify="left").pack(fill="x", pady=2)
+        tk.Label(content_frame, text=line2, bg=bg_color, fg=fg_color,
+                 font=("Segoe UI", 11), anchor="w", wraplength=500, justify="left").pack(fill="x", pady=2)
+        tk.Label(content_frame, text=line3, bg=bg_color, fg=accent_color,
+                 font=("Segoe UI", 10), anchor="w", wraplength=500, justify="left").pack(fill="x", pady=(2, 8))
+        
+        # Progress bar at bottom
+        progress_bg = tk.Frame(toast, bg="#0d1f23", height=4)
+        progress_bg.pack(fill="x", side="bottom", padx=14, pady=(0, 10))
+        progress_bg.pack_propagate(False)
+        
+        progress_fill = tk.Frame(progress_bg, bg=accent_color, height=4, width=0)
+        progress_fill.pack(side="left", fill="y")
+        
+        # Store references for animation
+        toast._progress_fill = progress_fill
+        toast._progress_bg = progress_bg
+        toast._duration = duration
+        toast._start_time = time.time()
+        toast._animating = True
+        toast._fading = False
+        
+        cls._toasts.append(toast)
+        
+        # Fade in (200ms)
+        cls._fade_in(toast)
+        
+        # Start progress animation after fade completes
+        toast.after(200, lambda: cls._animate_progress(toast))
+        
+        # Schedule fade-out dismissal
+        toast.after(int(duration * 1000) + 200, lambda: cls._fade_out(toast))
+        
+        return toast
+    
+    @classmethod
+    def _fade_in(cls, toast):
+        """Fade in the toast window over 200ms."""
+        for i in range(1, 11):
+            alpha = i / 10.0
+            toast.after(int(200 * i / 10), lambda a=alpha: toast.attributes("-alpha", a))
+    
+    @classmethod
+    def _fade_out(cls, toast):
+        """Fade out the toast window over 200ms, then dismiss."""
+        if toast._fading:
+            return
+        toast._fading = True
+        toast._animating = False
+        
+        def _do_fade(step=10):
+            if step < 0:
+                cls._dismiss_toast(toast)
+                return
+            alpha = step / 10.0
+            toast.attributes("-alpha", alpha)
+            toast.after(20, lambda: _do_fade(step - 1))
+        
+        _do_fade(10)
+    
+    @classmethod
+    def _animate_progress(cls, toast):
+        """Animate progress bar from 0% to 100%."""
+        if not toast._animating or toast._fading:
+            return
+        
+        elapsed = time.time() - toast._start_time
+        progress = min(elapsed / toast._duration, 1.0)
+        
+        max_width = toast._progress_bg.winfo_width()
+        if max_width > 1:
+            new_width = int(max_width * progress)
+            toast._progress_fill.configure(width=new_width)
+        
+        if progress < 1.0:
+            toast.after(50, lambda: cls._animate_progress(toast))
+        else:
+            toast._animating = False
+    
+    @classmethod
+    def _dismiss_toast(cls, toast):
+        """Dismiss a toast and re-stack remaining toasts."""
+        if toast in cls._toasts:
+            cls._toasts.remove(toast)
+            toast.destroy()
+            cls._restack_toasts()
+    
+    @classmethod
+    def _restack_toasts(cls):
+        """Re-position all toasts with smooth slide-down animation."""
+        if not cls._toasts:
+            return
+        
+        work_bottom = cls._get_workarea_bottom()
+        
+        # Ziel-Positionen für alle Toasts berechnen
+        targets = []
+        for toast in cls._toasts:
+            try:
+                screen_width = toast.winfo_screenwidth()
+                if work_bottom is not None:
+                    screen_height = work_bottom
+                else:
+                    screen_height = toast.winfo_screenheight()
+                tx = screen_width - cls._toast_width - cls._gap
+                ty = screen_height - cls._gap - cls._toast_height - len(targets) * (cls._toast_height + cls._gap)
+                
+                geom = toast.geometry()
+                m = __import__('re').match(r'\d+x\d+[+](-?\d+)[+](-?\d+)', geom)
+                cur_y = int(m.group(2)) if m else ty
+                
+                targets.append((toast, cur_y, tx, ty))
+            except Exception:
+                pass
+        
+        if not targets:
+            return
+        
+        # Alle schon am Ziel?
+        if all(cur == ty for _, cur, _, ty in targets):
+            return
+        
+        steps = 15
+        duration = 300
+        first_toast = targets[0][0]
+        
+        def _animate_step(step=1):
+            if step > steps:
+                return
+            t = step / steps
+            ease = t * t * (3 - 2 * t)
+            for toast, cur_y, tx, ty in targets:
+                try:
+                    y = int(cur_y + (ty - cur_y) * ease)
+                    toast.geometry(f"{cls._toast_width}x{cls._toast_height}+{tx}+{y}")
+                except Exception:
+                    pass
+            first_toast.after(int(duration / steps), lambda s=step+1: _animate_step(s))
+        
+        _animate_step()
+
+CURRENT_VERSION = "2.2.0.0"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -102,9 +312,15 @@ class LogHandler(logging.Handler):
         super().__init__()
         self.text = text_widget
         self.setLevel(logging.DEBUG)
+        # Prefix-Breite: "HH:MM:SS LEVEL    " = 17 Zeichen (8+1+7+1)
+        self._indent = " " * 17
 
     def emit(self, record):
-        msg = self.format(record) + "\n"
+        msg = self.format(record)
+        # Lange Zeilen umbrechen, max 79 Zeichen, 17er Einzug
+        if len(msg) > 79:
+            msg = textwrap.fill(msg, width=79, subsequent_indent=self._indent)
+        msg += "\n"
         self.text.after(0, lambda: self._write(msg))
 
     def _write(self, msg):
@@ -149,6 +365,12 @@ class MainWindow:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Unmap>", self._on_minimize)
+
+        # Register self as main window reference for toast queue
+        self.root._mainwin = self
+
+        # Start polling the toast queue
+        self._poll_toast_queue()
 
     def _apply_dark_titlebar(self):
         try:
@@ -228,9 +450,13 @@ class MainWindow:
         s.configure("Horizontal.TProgressbar", troughcolor=self.BG2,
                      background=self.ACCENT, bordercolor=self.BG2, lightcolor=self.ACCENT,
                      darkcolor=self.ACCENT)
-        s.configure("TScrollbar", troughcolor=self.BG2, background=self.BG4,
-                     bordercolor=self.BG2, arrowcolor=self.FG)
-        s.map("TScrollbar", background=[("active", self.BG3)])
+        s.layout("TScrollbar", [("Scrollbar.trough", {"children": [
+            ("Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})
+        ], "sticky": "ns"})])
+        s.configure("TScrollbar", troughcolor=self.BG2, background=self.FG,
+                     bordercolor=self.BG2, arrowcolor=self.BG2, arrowsize=0,
+                     width=14, relief="flat", borderwidth=0)
+        s.map("TScrollbar", background=[("active", self.ACCENT)])
 
     class _Dropdown:
         def __init__(self, parent, items, bg, fg, active_bg, active_fg, border_color, font):
@@ -372,18 +598,24 @@ class MainWindow:
                                      font=("Consolas", 10), wrap="word",
                                      insertbackground=self.FG, relief="flat",
                                      highlightthickness=0, borderwidth=0)
-        scroll = tk.Scrollbar(self.console_frame, command=self.console_text.yview,
-                               bg=self.BG3, troughcolor=self.BG2,
-                               activebackground=self.BG4, highlightthickness=0,
-                               relief="flat", borderwidth=0)
-        self.console_text.configure(yscrollcommand=scroll.set)
+        self.console_scroll = ttk.Scrollbar(self.console_frame, command=self.console_text.yview)
+        self.console_text.configure(yscrollcommand=self._on_console_scroll)
         self.console_text.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.console_scroll.pack(side="right", fill="y")
+        self.console_scroll.pack_forget()
 
         handler = LogHandler(self.console_text)
-        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s",
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s",
                                                 datefmt="%H:%M:%S"))
         log.addHandler(handler)
+
+    def _on_console_scroll(self, first, last):
+        self.console_scroll.set(first, last)
+        needs_scroll = float(first) > 0.0 or float(last) < 1.0
+        if needs_scroll and not self.console_scroll.winfo_ismapped():
+            self.console_scroll.pack(side="right", fill="y")
+        elif not needs_scroll and self.console_scroll.winfo_ismapped():
+            self.console_scroll.pack_forget()
 
     def _build_settings(self):
         main = self.settings_frame
@@ -428,7 +660,7 @@ class MainWindow:
         self.fields["myjd_email"].bind("<Return>", lambda e: self._on_creds_changed())
         self.fields["myjd_password"].bind("<Return>", lambda e: self._on_creds_changed())
 
-        lbl(main, text="GerÃƒÂ¤t").grid(row=row, column=0, sticky="w", pady=3)
+        lbl(main, text="Ger\u00e4t").grid(row=row, column=0, sticky="w", pady=3)
         self.device_combo = ctk.CTkComboBox(main, font=("Segoe UI", 10), width=280, height=32,
                                              values=[], state="readonly",
                                              fg_color=self.BG3, text_color=self.FG,
@@ -721,18 +953,27 @@ class MainWindow:
 
     def _start_bridge(self):
         cfg = self._save_config()
-        from main import start_bridge_components
+        from main import start_bridge_components, set_gui_window
         self._bridge_running = True
         self.bridge_toggle_btn.configure(text="Bridge stoppen")
         self._set_status("Starte...", "orange")
+        
+        # Set GUI window reference for toast notifications
+        set_gui_window(self)
+        
         def run():
             try:
                 server = start_bridge_components(cfg)
                 self.root.after(0, lambda: self._set_status("Aktiv", "green"))
+                log.info("Server thread gestartet, serve_forever läuft")
                 server.serve_forever()
+                log.info("serve_forever beendet (normal)")
             except Exception as e:
-                log.error(f"Bridge-Fehler: {e}")
-                self.root.after(0, lambda: self._set_status(f"Fehler: {e}", "red"))
+                log.error(f"Bridge-Fehler in Server-Thread: {e}", exc_info=True)
+                err = str(e)
+                self.root.after(0, lambda e=err: self._set_status(f"Fehler: {e}", "red"))
+            finally:
+                log.info("Server-Thread beendet")
         self.bridge_thread = threading.Thread(target=run, daemon=True)
         self.bridge_thread.start()
 
@@ -769,6 +1010,23 @@ class MainWindow:
                 self._tray_pystray = None
         except Exception:
             pass
+
+    def _poll_toast_queue(self):
+        """Periodically check and process toast queue from server thread."""
+        try:
+            import queue as _queue
+            from main import _toast_queue
+            while True:
+                item = _toast_queue.get_nowait()
+                method = item.get("method")
+                if method == "show_transfer_toast":
+                    args = item.get("args", {})
+                    self.show_toast(**args)
+        except _queue.Empty:
+            pass
+        except Exception as e:
+            log.error(f"Queue-Fehler: {e}", exc_info=True)
+        self.root.after(100, self._poll_toast_queue)
 
     def _fix_combo_dropdown(self):
         combo = self.device_combo
@@ -972,6 +1230,35 @@ class MainWindow:
         log.info(f"Starte Installation v{version}...")
         subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
         self.root.after(1000, self._on_exit)
+
+    def show_toast(self, package_name, link_count, autostart_enabled=True):
+        """Show a toast notification for a transferred package."""
+        if not self.toast_var.get():
+            log.info("Toast deaktiviert (toast_var=False)")
+            return
+        
+        duration = int(self.dur_var.get()) if self.dur_var.get().isdigit() else 10
+        
+        # Paketname auf 65 Zeichen kürzen
+        name_display = package_name[:65] + "..." if len(package_name) > 65 else package_name
+        
+        autostart_text = "Die Downloads starten automatisch." if autostart_enabled else "Die Downloads wurden dem Linkgrabber hinzugefügt."
+        
+        try:
+            ToastManager.show_toast(
+                root=self.root,
+                title="ClickNLoad Bridge",
+                line1=name_display,
+                line2=f"{link_count} Link(s) wurden \u00fcbermittelt",
+                line3=f"{autostart_text}",
+                duration=duration,
+                accent_color=self.ACCENT,
+                bg_color=self.BG,
+                fg_color=self.FG
+            )
+            log.info("Toast angezeigt")
+        except Exception as e:
+            log.error(f"Toast-Fehler: {e}", exc_info=True)
 
     def run(self):
         self.root.mainloop()

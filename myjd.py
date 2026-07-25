@@ -2,6 +2,7 @@ import myjdapi
 import logging
 import time
 import requests
+import threading
 
 log = logging.getLogger("cnl")
 
@@ -15,7 +16,8 @@ class MyJDownloader:
         self.device_name = device_name
         self._api = myjdapi.Myjdapi()
         self._api.set_app_key("clicknload_bridge")
-        # Timeout für alle API-Calls erhöhen
+        self._lock = threading.Lock()
+        # Timeout fÃƒÂ¼r alle API-Calls erhÃƒÂ¶hen
         if hasattr(self._api, '_session') and isinstance(self._api._session, requests.Session):
             self._api._session.request = self._request_with_timeout(self._api._session.request)
         self._device = None
@@ -50,6 +52,8 @@ class MyJDownloader:
 
     def list_devices(self):
         devices = self._api.list_devices()
+        if not devices:
+            raise Exception("Geräteliste leer – API-Verbindung prüfen")
         for dev in devices:
             if dev.get("name") == self.device_name:
                 self._device = self._api.get_device(self.device_name)
@@ -75,30 +79,31 @@ class MyJDownloader:
             self.list_devices()
 
     def _call(self, func, *args, **kwargs):
-        self._ensure_connected()
-        try:
-            result = func(*args, **kwargs)
-            self._last_call = time.time()
-            return result
-        except Exception as e:
-            err_str = str(e).lower()
-            log.info(f"API-Fehler, versuche Neuverbindung: {e}")
-            for attempt in range(3):
-                try:
-                    self._api.connect(self.email, self.password)
-                    self._device = None
-                    self.list_devices()
-                    return func(*args, **kwargs)
-                except Exception as e2:
-                    log.warning(f"Neuverbindung {attempt+1}/3 fehlgeschlagen: {e2}")
-                    time.sleep(2)
-            log.error(f"MyJDownloader-Verbindung verloren – wechsle auf rotes Icon")
+        with self._lock:
+            self._ensure_connected()
             try:
-                from main import set_tray_icon_red
-                set_tray_icon_red()
-            except Exception:
-                pass
-            raise
+                result = func(*args, **kwargs)
+                self._last_call = time.time()
+                return result
+            except Exception as e:
+                err_str = str(e).lower()
+                log.info(f"API-Fehler, versuche Neuverbindung: {e}")
+                for attempt in range(3):
+                    try:
+                        self._api.connect(self.email, self.password)
+                        self._device = None
+                        self.list_devices()
+                        return func(*args, **kwargs)
+                    except Exception as e2:
+                        log.warning(f"Neuverbindung {attempt+1}/3 fehlgeschlagen: {e2}")
+                        time.sleep(2)
+                log.error(f"MyJDownloader-Verbindung verloren – wechsle auf rotes Icon")
+                try:
+                    from main import set_tray_icon_red
+                    set_tray_icon_red()
+                except Exception:
+                    pass
+                raise
 
     def add_links(self, urls, package_name=None, passwords=None, autostart=False):
         if isinstance(urls, str):
@@ -122,9 +127,10 @@ class MyJDownloader:
             params["downloadPassword"] = passwords[0] if passwords else ""
 
         log.info(f"Sende {len(urls)} Links an '{self.device_name}'")
+        log.info(f"Params: links={len(urls)} chars, pkg='{params.get('packageName','')}', autostart={autostart}")
         self._ensure_connected()
         result = self._call(self._device.linkgrabber.add_links, [params])
-        log.info(f"Linkgrabber Job-ID: {result.get('id')}")
+        log.info(f"Linkgrabber Result: {result}")
         return result
 
     def remove_offline_packages(self, package_name=None):
@@ -148,6 +154,99 @@ class MyJDownloader:
                 log.info(f"Offline erkannt: {offline}/{total} offline – Paket '{name}'")
                 removed.append({"name": name, "offline": offline, "total": total, "uuid": p.get("uuid")})
         return removed
+
+    def check_package_status(self, package_name, wait_seconds=2):
+        """Check if a package has any offline links. Einmaliger Versuch, kein Lock."""
+        self._ensure_connected()
+        lg = self._device.linkgrabber
+        
+        time.sleep(wait_seconds)
+        
+        # Linkgrabber durchsuchen (ohne _call, um Lock-Konflikte zu vermeiden)
+        try:
+            pkgs = lg.query_packages()
+            found = self._find_package_in_list(pkgs, package_name)
+            if found:
+                return found
+        except Exception:
+            pass
+        
+        # Downloads durchsuchen
+        for endpoint_name in ['downloads_v2', 'downloadcontroller']:
+            try:
+                ep = getattr(self._device, endpoint_name, None)
+                if ep and hasattr(ep, 'query_packages'):
+                    pkgs = ep.query_packages()
+                    found = self._find_package_in_list(pkgs, package_name)
+                    if found:
+                        return found
+            except Exception:
+                pass
+        
+        return {"found": False, "online": 0, "offline": 0, "total": 0, "uuid": None}
+
+    def _find_package_in_list(self, pkgs, package_name):
+        """Suchenach einem Paket in einer Liste (exakt, prefix, case-insensitiv)."""
+        if not pkgs:
+            return None
+        
+        # Exakte Übereinstimmung
+        for p in pkgs:
+            if p.get("name") == package_name:
+                return self._extract_package_status(p)
+        
+        # Prefix (z.B. " (2)" Suffix von MyJDownloader)
+        for p in pkgs:
+            name = p.get("name", "")
+            if name.startswith(package_name):
+                log.info(f"Paket '{package_name}' gefunden als '{name}'")
+                return self._extract_package_status(p)
+        
+        # Case-insensitiv
+        lower_name = package_name.lower()
+        for p in pkgs:
+            name = p.get("name", "")
+            if lower_name in name.lower():
+                log.info(f"Paket '{package_name}' gefunden als '{name}' (case-insensitiv)")
+                return self._extract_package_status(p)
+        
+        return None
+
+    def _extract_package_status(self, p):
+        """Extrahiere Status aus einem Paket-Dict."""
+        name = p.get("name", "?")
+        online = p.get("onlineCount", 0)
+        offline = p.get("offlineCount", 0)
+        unknown = p.get("unknownCount", 0)
+        temp_unk = p.get("tempUnknownCount", 0)
+        total = p.get("childCount", 1)
+        uuid = p.get("uuid")
+        
+        log.info(f"Paket-Status '{name}': online={online}, offline={offline}, unknown={unknown}, temp_unk={temp_unk}, total={total}")
+        
+        return {
+            "found": True,
+            "online": online,
+            "offline": offline,
+            "unknown": unknown,
+            "temp_unk": temp_unk,
+            "total": total,
+            "uuid": uuid
+        }
+
+    def delete_package(self, package_uuid):
+        """Delete a package from the linkgrabber by UUID."""
+        if not package_uuid:
+            return False
+        self._ensure_connected()
+        lg = self._device.linkgrabber
+        try:
+            self._call(lg.remove_packages, [package_uuid])
+            log.info(f"Paket gelöscht (UUID: {package_uuid})")
+            return True
+        except Exception as e:
+            log.error(f"Fehler beim Löschen des Pakets: {e}")
+            return False
 
     def add_dlc(self, dlc_content, autostart=False):
         self._ensure_connected()

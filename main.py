@@ -10,8 +10,114 @@ import threading
 import time
 import urllib.parse
 import re
+import queue
 
 log = logging.getLogger("cnl")
+
+# Queue für GUI-Operationen (toast, etc.) vom Server-Thread zum Haupt-Thread
+_toast_queue = queue.Queue()
+
+def process_toast_queue(root):
+    """Wird periodisch vom Haupt-Thread aufgerufen, verarbeitet Toast-Queue."""
+    try:
+        while True:
+            item = _toast_queue.get_nowait()
+            method = item.get("method")
+            if method == "show_toast":
+                args = item.get("args", {})
+                root.after(0, lambda a=args: ToastManager.show_toast(root=root, **a))
+            elif method == "show_transfer_toast":
+                args = item.get("args", {})
+                root.after(0, lambda a=args: root._mainwin.show_toast(**a))
+    except queue.Empty:
+        pass
+
+# Global reference to GUI window for toast notifications
+gui_window = None
+
+def set_gui_window(window):
+    """Set the GUI window reference for toast notifications."""
+    global gui_window
+    gui_window = window
+
+def show_transfer_toast(package_name, link_count, autostart_enabled=True):
+    """Show a toast notification for a transferred package."""
+    global gui_window
+    log.info(f"show_transfer_toast: name='{package_name}', links={link_count}, gui_window={'ja' if gui_window else 'NEIN'}")
+    if gui_window:
+        # Schedule via queue instead of direct root.after() to avoid deadlocks
+        try:
+            _toast_queue.put({
+                "method": "show_transfer_toast",
+                "args": {
+                    "package_name": package_name,
+                    "link_count": link_count,
+                    "autostart_enabled": autostart_enabled
+                }
+            })
+        except Exception as e:
+            log.debug(f"Toast anzeigen fehlgeschlagen: {e}")
+
+def show_offline_toast(package_name, online_count, total_count):
+    """Show a toast notification for a package with offline links."""
+    global gui_window
+    if gui_window:
+        try:
+            from gui import ToastManager
+            _toast_queue.put({
+                "method": "show_toast",
+                "args": {
+                    "title": "ClickNLoad Bridge",
+                    "line1": f"Paket: {package_name}",
+                    "line2": f"{online_count} von {total_count} Links online",
+                    "line3": "Paket wurde entfernt (offline Links erkannt)",
+                    "duration": 10,
+                    "accent_color": "#e74c3c",
+                    "bg_color": "#193D43",
+                    "fg_color": "#DDF1F6"
+                }
+            })
+        except Exception as e:
+            log.debug(f"Offline-Toast anzeigen fehlgeschlagen: {e}")
+
+def check_package_and_notify(package_name, link_count, autostart_enabled=True):
+    """Check package status for offline links and show appropriate toast."""
+    global myjd
+    if not myjd:
+        log.debug(f"check_package_and_notify: myjd nicht verfügbar für '{package_name}'")
+        return
+
+    log.info(f"Starte Paket-Status-Prüfung für '{package_name}' ({link_count} Links)")
+
+    def _check():
+        try:
+            status = myjd.check_package_status(package_name, wait_seconds=2)
+
+            if not status["found"]:
+                log.info(f"Paket '{package_name}' nicht im Linkgrabber (evtl. bereits in Downloads)")
+                return
+
+            online = status["online"]
+            offline = status["offline"]
+            total = status["total"]
+            uuid = status["uuid"]
+
+            if offline > 0:
+                # Has offline links - delete package
+                log.warning(f"Paket '{package_name}' hat {offline} offline Link(s) von {total} – wird gelöscht")
+                myjd.delete_package(uuid)
+                show_offline_toast(package_name, online, total)
+            else:
+                # All links online - show success toast
+                log.info(f"Paket '{package_name}' erfolgreich: {online}/{total} Links online")
+                show_transfer_toast(package_name, link_count, autostart_enabled)
+
+        except Exception as e:
+            log.error(f"Fehler beim Prüfen des Paket-Status: {e}")
+
+    t = threading.Thread(target=_check, daemon=True)
+    t.start()
+    log.debug(f"Paket-Prüf-Thread gestartet für '{package_name}'")
 
 GREEN_TRAY_ICON = None
 
@@ -32,7 +138,7 @@ def load_tray_icon():
             return img
     except Exception as e:
         log.debug(f"icon.ico laden fehlgeschlagen: {e}")
-    # Fallback: grÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼ner Kreis
+    # Fallback: gruener Kreis
     try:
         from PIL import Image, ImageDraw
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -51,7 +157,7 @@ myjd = None
 def setup_logging():
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
+        format="%(asctime)s %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
         handlers=[
             logging.FileHandler(os.path.join(os.path.dirname(__file__), "bridge.log"), encoding="utf-8"),
@@ -88,52 +194,126 @@ def start_bridge_components(cfg):
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
+CNL2_PAGE = b"""<!DOCTYPE html>
+<html><head><title>ClickNLoad</title></head>
+<body>
+<script>
+window.addEventListener('message', function(e) {
+    try {
+        var data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+        if (data && data.urls) {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', '/cnl2', true);
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+            var urls = Array.isArray(data.urls) ? data.urls.join('\\n') : data.urls;
+            xhr.send('urls=' + encodeURIComponent(urls));
+        }
+    } catch(ex) {}
+});
+if (window CNLJS) CNLJS.sendLinks = function(urls) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/cnl2', true);
+    xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    xhr.send('urls=' + encodeURIComponent(urls.join ? urls.join('\\n') : urls));
+};
+</script>
+</body></html>"""
+
 class CNLHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        log.debug(f"HTTP: {fmt % args}")
+        log.info(f"HTTP: {fmt % args}")
+
+    def _cors_headers(self):
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Max-Age', '86400')
+
+    def do_OPTIONS(self):
+        log.info(f"OPTIONS {self.path}")
+        self.send_response(200)
+        self._cors_headers()
+        self.end_headers()
 
     def do_POST(self):
         length = int(self.headers.get('Content-Length', 0))
         raw = self.rfile.read(length).decode('utf-8', errors='ignore')
-        log.debug(f"POST {self.path} len={length} data={raw[:200]}")
+        log.info(f"POST {self.path} len={length}")
+        log.info(f"POST body: {raw[:800]}")
 
         try:
             cnl_paths = ('/cnl2', '/cnl', '/addurl', '/')
             if self.path in cnl_paths:
                 self.handle_cnl2(raw)
+            elif self.path == '/flash/addcrypted2':
+                self.handle_addcrypted2(raw)
             elif self.path == '/dlc':
                 self.handle_dlc(raw)
             elif self.path == '/api/links':
                 self.handle_api_links(raw)
             else:
-                log.debug(f"Unbekannter POST-Pfad: {self.path}")
-                self.send_response(404)
+                log.info(f"Unbekannter POST-Pfad: {self.path} data={raw[:200]}")
+                self.send_response(200)
+                self._cors_headers()
+                self.send_header('Content-Type', 'text/html')
                 self.end_headers()
+                self.wfile.write(b'OK')
+        except (BrokenPipeError, ConnectionResetError) as e:
+            log.warning(f"Verbindung getrennt: {e}")
         except Exception as e:
             log.error(f"Handler-Fehler: {e}")
-            self.send_response(500)
-            self.end_headers()
+            try:
+                self.send_response(200)
+                self._cors_headers()
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'OK')
+            except Exception:
+                pass
 
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        qs = urllib.parse.parse_qs(parsed.query)
-        if 'url' in qs or 'urls' in qs:
-            log.debug(f"GET mit URL-Parametern: {self.path}")
-            raw = urllib.parse.urlencode(
-                {k: v[0] if len(v) == 1 else v
-                 for k, v in qs.items()},
-                doseq=True)
-            self.handle_cnl2(raw)
-            return
-        if self.path == '/health':
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.end_headers()
-            self.wfile.write(b'{"status":"ok"}')
-        else:
-            log.debug(f"Unbekannter GET: {self.path}")
-            self.send_response(404)
-            self.end_headers()
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if 'url' in qs or 'urls' in qs:
+                log.info(f"GET mit URL-Parametern: {self.path}")
+                raw = urllib.parse.urlencode(
+                    {k: v[0] if len(v) == 1 else v
+                     for k, v in qs.items()},
+                    doseq=True)
+                self.handle_cnl2(raw)
+                return
+            if self.path == '/health':
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+            elif self.path == '/jdcheck.js':
+                log.info("JD-Check: JDownloader erreichbar")
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/javascript')
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(b'window.jdownloader = true;')
+            elif self.path == '/flash/add':
+                log.info("Flash-CNL: sende OK")
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(b'<html><body>OK</body></html>')
+            else:
+                log.info(f"GET {self.path} — sende CNL2-Seite")
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(CNL2_PAGE)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            log.warning(f"GET-Fehler: {e}")
 
     def handle_cnl2(self, raw):
         urls = []
@@ -153,16 +333,117 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
                 if url:
                     urls.append(url)
         if not urls:
-            self.send_response(400)
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header('Content-Type', 'text/html')
             self.end_headers()
+            self.wfile.write(b'OK')
             return
 
         log.info(f"CNL2: {len(urls)} URLs")
-        result = myjd.add_links(urls, autostart=config.get("autostart_downloads", True))
+        # Erzeuge Paketnamen aus erstem Link (Dateiname ohne Extension)
+        first_name = urls[0].split('/')[-1].rsplit('.', 1)[0] if '/' in urls[0] else urls[0]
+        result = myjd.add_links(urls, package_name=first_name, autostart=config.get("autostart_downloads", True))
         log.info(f"Linkgrabber Job: {result.get('id')}")
+
+        # Zeige Toast mit erzeugtem Paketnamen
+        show_transfer_toast(first_name, len(urls), config.get("autostart_downloads", True))
 
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
+        self._cors_headers()
+        self.end_headers()
+        self.wfile.write(json.dumps({"status": "ok", "count": len(urls)}).encode())
+
+    def handle_addcrypted2(self, raw):
+        data = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        crypted = data.get('crypted', [''])[0]
+        jk = data.get('jk', [''])[0]
+        package = data.get('package', [''])[0]
+        passwords = data.get('passwords', [''])[0]
+
+        log.info(f"addcrypted2: crypted len={len(crypted)}")
+
+        if not crypted or not jk:
+            log.warning("addcrypted2: crypted oder jk fehlt")
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self._cors_headers()
+            self.end_headers()
+            self.wfile.write(b'{"status":"error","msg":"missing crypted or jk"}')
+            return
+
+        try:
+            import re as _re
+
+            # Fix base64 padding
+            crypted_padded = crypted + '=' * (-len(crypted) % 4)
+            encrypted = base64.b64decode(crypted_padded)
+            log.info(f"addcrypted2: crypted_raw={crypted[:60]}... len={len(crypted)} b64len={len(encrypted)}")
+
+            m = _re.search(r"return\s+'([0-9a-fA-F]+)'", jk)
+            if not m:
+                log.warning(f"addcrypted2: Key nicht gefunden in jk: {jk[:100]}")
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","msg":"key not found in jk"}')
+                return
+
+            key_hex = m.group(1)
+            key = bytes.fromhex(key_hex)
+            log.info(f"addcrypted2: Key-Laenge={len(key)} Bytes, Package={package}")
+
+            # CNL2: AES-CBC, IV = key, NoPadding
+            from Crypto.Cipher import AES
+            # Pad to block boundary with null bytes for NoPadding
+            padded_len = ((len(encrypted) + 15) // 16) * 16
+            encrypted_padded = encrypted + b'\x00' * (padded_len - len(encrypted))
+            cipher = AES.new(key, AES.MODE_CBC, iv=key)
+            decrypted = cipher.decrypt(encrypted_padded)
+
+            # Strip to original ciphertext length (remove null-padded block artifacts)
+            decrypted = decrypted[:len(encrypted)]
+            # Strip PKCS#7 padding first
+            if decrypted:
+                pad_len = decrypted[-1]
+                if 1 <= pad_len <= 16 and decrypted[-pad_len:] == bytes([pad_len] * pad_len):
+                    decrypted = decrypted[:-pad_len]
+            # Strip trailing null bytes
+            while decrypted and decrypted[-1] == 0:
+                decrypted = decrypted[:-1]
+
+            urls_text = decrypted.decode('utf-8', errors='replace')
+            # Split on <br> tags, \r\n, or \n
+            import re as _re2
+            urls = _re2.split(r'\s*(?:<\s*br\s*/?\s*>\s*|[\r\n]+)\s*', urls_text)
+            urls = [u.strip() for u in urls if u.strip()]
+            log.info(f"addcrypted2: {len(urls)} URLs entschluesselt aus '{package}'")
+            for i, u in enumerate(urls):
+                log.info(f"  URL {i+1}: {u[:150]}")
+
+        except Exception as e:
+            log.error(f"addcrypted2 Fehler: {e}")
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self._cors_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "error", "msg": str(e)}).encode())
+            return
+
+        result = myjd.add_links(urls, package_name=package, passwords=passwords if passwords else None, autostart=config.get("autostart_downloads", True))
+        
+        # Toast sofort anzeigen (erfolgreich übertragen)
+        pkg_name = package if package else f"filecrypt.cc Paket ({len(urls)} Links)"
+        show_transfer_toast(pkg_name, len(urls), config.get("autostart_downloads", True))
+        
+        # Hintergrund: Paket-Status prüfen (offline-Erkennung)
+        check_package_and_notify(pkg_name, len(urls), config.get("autostart_downloads", True))
+
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self._cors_headers()
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok", "count": len(urls)}).encode())
 
@@ -172,8 +453,17 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             dlc_content = urllib.parse.unquote(raw[4:])
         log.info(f"DLC empfangen ({len(dlc_content)} Bytes)")
         result, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
+
+        # Check each package status and show toast
+        for pkg in packages:
+            pkg_name = pkg.get("name", "DLC Paket")
+            link_count = pkg.get("link_count", 0)
+            show_transfer_toast(pkg_name, link_count, config.get("autostart_downloads", True))
+            check_package_and_notify(pkg_name, link_count, config.get("autostart_downloads", True))
+
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
+        self._cors_headers()
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok", "packages": packages}).encode())
 
@@ -182,17 +472,23 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             data = json.loads(raw)
             urls = data.get("links", [])
             if not urls:
-                self.send_response(400)
+                self.send_response(200)
+                self._cors_headers()
                 self.end_headers()
                 return
         except Exception:
-            self.send_response(400)
+            self.send_response(200)
+            self._cors_headers()
             self.end_headers()
             return
 
         result = myjd.add_links(urls, autostart=config.get("autostart_downloads", True))
+        
+        show_transfer_toast("API Übertragung", len(urls), config.get("autostart_downloads", True))
+        
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
+        self._cors_headers()
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok", "job_id": result.get("id")}).encode())
 
@@ -206,7 +502,7 @@ def main():
 
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
+        format="%(asctime)s %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
         force=True,
         handlers=[

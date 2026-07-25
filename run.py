@@ -5,12 +5,6 @@ import logging
 import shutil
 import subprocess
 
-if sys.stderr:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%H:%M:%S"
-    )
 log = logging.getLogger("bridge")
 
 try:
@@ -75,6 +69,24 @@ def config_exists():
     pw = registry_read("myjd_password")
     device = registry_read("myjd_device_name")
     return bool(email and pw and device)
+
+
+def load_config():
+    email = registry_read("myjd_email")
+    pw = registry_read("myjd_password")
+    device = registry_read("myjd_device_name")
+    port = registry_read("cnl_port", "9666")
+    return {
+        "myjd_email": email,
+        "myjd_password": pw,
+        "myjd_device_name": device,
+        "cnl_port": int(port) if port.isdigit() else 9666,
+        "listen_host": "127.0.0.1",
+        "autostart_downloads": registry_read("autostart_downloads", "1") == "1",
+        "show_toast": registry_read("show_toast", "1") == "1",
+        "show_console": registry_read("show_console", "0") == "1",
+        "toast_duration": int(registry_read("toast_duration", "10")),
+    }
 
 
 def is_installed():
@@ -624,7 +636,9 @@ def main():
         if sys.argv[1] == "/start":
             if config_exists():
                 from gui import MainWindow
+                from main import set_gui_window
                 win = MainWindow()
+                set_gui_window(win)
                 win._start_bridge()
                 win.run()
             else:
@@ -641,21 +655,20 @@ def main():
         install()
         setup_autostart()
         from gui import MainWindow
+        from main import set_gui_window
         win = MainWindow()
+        set_gui_window(win)
         win._start_bridge()
         win.run()
         return
 
     if not is_admin():
-        log.info("Keine Admin-Rechte – starte neu mit Elevation")
-        import ctypes
-        ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, "/install", None, 1
-        )
-        sys.exit(0)
+        log.info("Keine Admin-Rechte – starte GUI ohne Elevation")
 
     from gui import MainWindow
+    from main import set_gui_window
     win = MainWindow()
+    set_gui_window(win)
     win.run()
 if __name__ == "__main__":
     main()
