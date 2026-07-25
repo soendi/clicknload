@@ -48,8 +48,20 @@ GREEN_TRAY_ICON = load_tray_icon()
 config = None
 myjd = None
 
+def setup_logging():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=[
+            logging.FileHandler(os.path.join(os.path.dirname(__file__), "bridge.log"), encoding="utf-8"),
+            logging.StreamHandler()
+        ]
+    )
+
 def start_bridge_components(cfg):
     global config, myjd
+    setup_logging()
     config = cfg
     from myjd import MyJDownloader
     myjd = MyJDownloader(cfg["myjd_email"], cfg["myjd_password"], cfg["myjd_device_name"])
@@ -169,8 +181,9 @@ def main():
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%H:%M:%S",
+        force=True,
         handlers=[
-            logging.FileHandler(os.path.join(os.path.dirname(__file__), "bridge.log"), encoding="utf-8"),
+            logging.FileHandler(os.path.join(os.getcwd(), "bridge.log"), encoding="utf-8"),
             logging.StreamHandler()
         ]
     )
