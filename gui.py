@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.1.1"
+CURRENT_VERSION = "2.2.1.2"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -683,7 +683,7 @@ class MainWindow:
 
         btn_conn_frame = tk.Frame(main, bg=self.BG)
         btn_conn_frame.grid(row=row, column=1, sticky="w", padx=6, pady=2)
-        btn(btn_conn_frame, "Verbinden", self._test_connection, width=30).pack(side="left")
+        btn(btn_conn_frame, "Verbinden", self._test_connection, width=80).pack(side="left")
         self.conn_status = tk.Label(btn_conn_frame, text="", fg=self.GREEN, bg=self.BG)
         self.conn_status.pack(side="left", padx=(8, 0))
         row += 1
@@ -740,7 +740,7 @@ class MainWindow:
                                                        sticky="ew", pady=8)
         row += 1
 
-        self.bridge_toggle_btn = btn(main, "Bridge starten", self._toggle_bridge, width=30)
+        self.bridge_toggle_btn = btn(main, "Bridge starten", self._toggle_bridge, width=105)
         self.bridge_toggle_btn.grid(row=row, column=0, sticky="w", padx=0, pady=6)
         row += 1
 
