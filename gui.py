@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.0.0"
+CURRENT_VERSION = "2.2.1.0"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -741,7 +741,7 @@ class MainWindow:
         row += 1
 
         self.bridge_toggle_btn = btn(main, "Bridge starten", self._toggle_bridge, width=30)
-        self.bridge_toggle_btn.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=6)
+        self.bridge_toggle_btn.grid(row=row, column=0, sticky="w", padx=0, pady=6)
         row += 1
 
         self._bridge_running = False
@@ -799,12 +799,12 @@ class MainWindow:
             self.device_combo.set(names[0])
             self.conn_status.config(text="Verbunden", fg="green")
         elif len(names) == 0:
-            self.conn_status.config(text="Kein GerÃƒÂ¤t gefunden", fg="red")
+            self.conn_status.config(text="Kein Ger\u00e4t gefunden", fg="red")
         else:
             current = self.device_combo.get()
             if current in names:
                 self.device_combo.set(current)
-            self.conn_status.config(text=f"{len(names)} GerÃƒÂ¤te verf\u00fcgbar", fg="green")
+            self.conn_status.config(text=f"{len(names)} Ger\u00e4te verf\u00fcgbar", fg="green")
         self._refresh_tray_menu()
 
     def _refresh_tray_menu(self):
@@ -833,7 +833,7 @@ class MainWindow:
                                        checked=lambda item, d=d: str(item) == current_device)
                       for d in devices]
                 )
-                menu_items.append(pystray.MenuItem("GerÃƒÂ¤t", device_menu))
+                menu_items.append(pystray.MenuItem("Ger\u00e4t", device_menu))
             elif len(devices) == 1:
                 menu_items.append(pystray.MenuItem(f"GerÃƒÂ¤t: {devices[0]}", None, enabled=False))
 
@@ -928,10 +928,10 @@ class MainWindow:
                     self.device_combo.configure(values=names)
                     self.device_combo.set(names[0])
                     self.root.after(0, lambda: self.conn_status.config(
-                        text="GerÃƒÂ¤t gef\u00fcllt", fg="green"))
+                        text="Ger\u00e4t gef\u00fcllt", fg="green"))
                 else:
                     self.root.after(0, lambda: self.conn_status.config(
-                        text=f"GerÃƒÂ¤te: {', '.join(names)}", fg="orange"))
+                        text=f"Ger\u00e4te: {', '.join(names)}", fg="orange"))
             except Exception as e:
                 err = str(e)
                 if "EMAIL_INVALID" in err:
@@ -1087,10 +1087,10 @@ class MainWindow:
                     )
             device_submenu_items.append(pystray.Menu.SEPARATOR)
             device_submenu_items.append(
-                pystray.MenuItem("GerÃƒÂ¤te neu laden", refresh_devices)
+                pystray.MenuItem("Ger\u00e4te neu laden", refresh_devices)
             )
             device_menu = pystray.Menu(*device_submenu_items)
-            menu_items.append(pystray.MenuItem("GerÃƒÂ¤t", device_menu))
+            menu_items.append(pystray.MenuItem("Ger\u00e4t", device_menu))
 
             menu_items.extend([
                 pystray.MenuItem("Nach Updates suchen", lambda: self.check_for_update()),

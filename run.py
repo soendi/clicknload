@@ -188,10 +188,16 @@ def install():
             return False
 
     try:
-        import winreg
+        import winreg, json
         key = winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY)
+        # Aktuelle Version aus version.json lesen
+        try:
+            with open(os.path.join(EXE_DIR, "version.json"), "r") as vf:
+                app_version = json.load(vf).get("version", "1.0.0")
+        except Exception:
+            app_version = "1.0.0"
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
-        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "1.0.0")
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, app_version)
         winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, PUBLISHER)
         winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, INSTALL_DIR)
         winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, dest_exe)
