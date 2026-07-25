@@ -15,7 +15,7 @@ import winreg
 
 log = logging.getLogger("cnl")
 
-CURRENT_VERSION = "1.0.44.0"
+CURRENT_VERSION = "2.0.0.0"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -282,8 +282,8 @@ class MainWindow:
             border_color=self.BG4, font=("Segoe UI", 10))
         self._menus["datei"] = (datei_lbl, datei_menu)
         datei_lbl.bind("<Button-1>", lambda e: self._toggle_menu("datei"))
-        datei_lbl.bind("<Enter>", lambda e: datei_lbl.config(bg=self.BG4))
-        datei_lbl.bind("<Leave>", lambda e: datei_lbl.config(bg=self.BG2))
+        datei_lbl.bind("<Enter>", lambda e: datei_lbl.config(bg=self.BG4, fg=self.ACCENT))
+        datei_lbl.bind("<Leave>", lambda e: datei_lbl.config(bg=self.BG2, fg=self.FG))
 
         hilfe_lbl = tk.Label(self.menu_bar, text="  Hilfe  ", bg=self.BG2, fg=self.FG,
                               font=("Segoe UI", 10), cursor="hand2", padx=8, pady=2)
@@ -298,8 +298,8 @@ class MainWindow:
             border_color=self.BG4, font=("Segoe UI", 10))
         self._menus["hilfe"] = (hilfe_lbl, hilfe_menu)
         hilfe_lbl.bind("<Button-1>", lambda e: self._toggle_menu("hilfe"))
-        hilfe_lbl.bind("<Enter>", lambda e: hilfe_lbl.config(bg=self.BG4))
-        hilfe_lbl.bind("<Leave>", lambda e: hilfe_lbl.config(bg=self.BG2))
+        hilfe_lbl.bind("<Enter>", lambda e: hilfe_lbl.config(bg=self.BG4, fg=self.ACCENT))
+        hilfe_lbl.bind("<Leave>", lambda e: hilfe_lbl.config(bg=self.BG2, fg=self.FG))
 
         self._active_menu = None
         self._last_win_x = self.root.winfo_x()
@@ -393,11 +393,10 @@ class MainWindow:
             return tk.Label(parent, text=text, bg=self.BG, fg=self.FG, **kw)
 
         def btn(parent, text, cmd, **kw):
-            b = tk.Button(parent, text=text, command=cmd, bg=self.BG3, fg=self.FG,
-                          activebackground=self.BG4, activeforeground=self.ACCENT,
-                          relief="flat", borderwidth=0, padx=12, pady=4, **kw)
-            b.bind("<Enter>", lambda e: b.config(bg=self.BG4))
-            b.bind("<Leave>", lambda e: b.config(bg=self.BG3))
+            b = ctk.CTkButton(parent, text=text, command=cmd,
+                              fg_color=self.ACCENT, hover_color=self.BG4,
+                              text_color=self.BG, font=("Segoe UI", 10),
+                              corner_radius=4, height=32, **kw)
             return b
 
         def chk(parent, text, var, cmd=None):
@@ -452,7 +451,7 @@ class MainWindow:
 
         btn_conn_frame = tk.Frame(main, bg=self.BG)
         btn_conn_frame.grid(row=row, column=1, sticky="w", padx=6, pady=2)
-        btn(btn_conn_frame, "Verbinden", self._test_connection).pack(side="left")
+        btn(btn_conn_frame, "Verbinden", self._test_connection, width=30).pack(side="left")
         self.conn_status = tk.Label(btn_conn_frame, text="", fg=self.GREEN, bg=self.BG)
         self.conn_status.pack(side="left", padx=(8, 0))
         row += 1
@@ -509,7 +508,7 @@ class MainWindow:
                                                        sticky="ew", pady=8)
         row += 1
 
-        self.bridge_toggle_btn = btn(main, "Bridge starten", self._toggle_bridge, width=22)
+        self.bridge_toggle_btn = btn(main, "Bridge starten", self._toggle_bridge, width=30)
         self.bridge_toggle_btn.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=6)
         row += 1
 
@@ -724,7 +723,7 @@ class MainWindow:
         cfg = self._save_config()
         from main import start_bridge_components
         self._bridge_running = True
-        self.bridge_toggle_btn.config(text="Bridge stoppen")
+        self.bridge_toggle_btn.configure(text="Bridge stoppen")
         self._set_status("Starte...", "orange")
         def run():
             try:
@@ -739,7 +738,7 @@ class MainWindow:
 
     def _stop_bridge(self):
         self._bridge_running = False
-        self.bridge_toggle_btn.config(text="Bridge starten")
+        self.bridge_toggle_btn.configure(text="Bridge starten")
         self._set_status("Gestoppt", "gray")
 
     def _on_minimize(self, event=None):
@@ -779,14 +778,13 @@ class MainWindow:
             original_open = combo._open_dropdown_menu
 
             def _patched_open():
+                original_open()
                 menu = combo._dropdown_menu
                 try:
                     entry_w = combo._entry.winfo_width()
-                    char_w = max(20, int(entry_w / 8))
-                    menu.configure(width=char_w)
+                    menu.configure(width=int(entry_w / 7))
                 except Exception:
                     pass
-                original_open()
 
             combo._open_dropdown_menu = _patched_open
             combo._dropdown_patched = True
