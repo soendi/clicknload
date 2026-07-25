@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.1.0"
+CURRENT_VERSION = "2.2.1.1"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -835,7 +835,7 @@ class MainWindow:
                 )
                 menu_items.append(pystray.MenuItem("Ger\u00e4t", device_menu))
             elif len(devices) == 1:
-                menu_items.append(pystray.MenuItem(f"GerÃƒÂ¤t: {devices[0]}", None, enabled=False))
+                menu_items.append(pystray.MenuItem(f"Ger\u00e4t: {devices[0]}", None, enabled=False))
 
             menu_items.extend([
                 pystray.MenuItem("Nach Updates suchen", lambda: self.check_for_update()),
