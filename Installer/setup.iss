@@ -39,6 +39,7 @@ Name: "systray"; Description: "Direkt in den Systray starten"; GroupDescription:
 
 [Files]
 Source: "..\dist\ClickNLoadBridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\ClickNLoad Bridge"; Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; WorkingDir: "{app}"
@@ -46,8 +47,8 @@ Name: "{group}\{cm:UninstallProgram,ClickNLoad Bridge}"; Filename: "{uninstallex
 Name: "{autodesktop}\ClickNLoad Bridge"; Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: "ClickNLoad Bridge starten"; Flags: nowait postinstall skipifnotsilent
-Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: ""; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: "ClickNLoad Bridge starten"; Flags: nowait postinstall skipifnotsilent; WorkingDir: "{app}"
+Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: ""; Flags: nowait postinstall skipifsilent; WorkingDir: "{app}"
 
 [Registry]
 ; Uninstall-Eintrag (wird bei Deinstallation automatisch entfernt)
