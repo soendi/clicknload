@@ -32,7 +32,7 @@ def load_tray_icon():
             return img
     except Exception as e:
         log.debug(f"icon.ico laden fehlgeschlagen: {e}")
-    # Fallback: grÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼ner Kreis
+    # Fallback: grÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼ner Kreis
     try:
         from PIL import Image, ImageDraw
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -89,19 +89,24 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 class CNLHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        log.debug(f"HTTP: {fmt % args}")
+
     def do_POST(self):
         length = int(self.headers.get('Content-Length', 0))
         raw = self.rfile.read(length).decode('utf-8', errors='ignore')
-        log.debug(f"POST {self.path} len={length}")
+        log.debug(f"POST {self.path} len={length} data={raw[:200]}")
 
         try:
-            if self.path == '/cnl2':
+            cnl_paths = ('/cnl2', '/cnl', '/addurl', '/')
+            if self.path in cnl_paths:
                 self.handle_cnl2(raw)
             elif self.path == '/dlc':
                 self.handle_dlc(raw)
             elif self.path == '/api/links':
                 self.handle_api_links(raw)
             else:
+                log.debug(f"Unbekannter POST-Pfad: {self.path}")
                 self.send_response(404)
                 self.end_headers()
         except Exception as e:
@@ -110,21 +115,43 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if 'url' in qs or 'urls' in qs:
+            log.debug(f"GET mit URL-Parametern: {self.path}")
+            raw = urllib.parse.urlencode(
+                {k: v[0] if len(v) == 1 else v
+                 for k, v in qs.items()},
+                doseq=True)
+            self.handle_cnl2(raw)
+            return
         if self.path == '/health':
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             self.wfile.write(b'{"status":"ok"}')
         else:
+            log.debug(f"Unbekannter GET: {self.path}")
             self.send_response(404)
             self.end_headers()
 
     def handle_cnl2(self, raw):
         urls = []
         for part in raw.split('&'):
-            if part.startswith('url='):
+            if part.startswith('urls='):
+                decoded = urllib.parse.unquote(part[5:])
+                for u in decoded.split('\n'):
+                    u = u.strip()
+                    if u:
+                        urls.append(u)
+            elif part.startswith('url='):
                 url = urllib.parse.unquote(part[4:])
-                urls.append(url)
+                if url:
+                    urls.append(url)
+            elif part.startswith('addurl='):
+                url = urllib.parse.unquote(part[7:])
+                if url:
+                    urls.append(url)
         if not urls:
             self.send_response(400)
             self.end_headers()

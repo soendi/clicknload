@@ -15,7 +15,7 @@ import winreg
 
 log = logging.getLogger("cnl")
 
-CURRENT_VERSION = "2.0.0.0"
+CURRENT_VERSION = "2.0.1.0"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -428,7 +428,7 @@ class MainWindow:
         self.fields["myjd_email"].bind("<Return>", lambda e: self._on_creds_changed())
         self.fields["myjd_password"].bind("<Return>", lambda e: self._on_creds_changed())
 
-        lbl(main, text="GerÃ¤t").grid(row=row, column=0, sticky="w", pady=3)
+        lbl(main, text="GerÃƒÂ¤t").grid(row=row, column=0, sticky="w", pady=3)
         self.device_combo = ctk.CTkComboBox(main, font=("Segoe UI", 10), width=280, height=32,
                                              values=[], state="readonly",
                                              fg_color=self.BG3, text_color=self.FG,
@@ -567,12 +567,12 @@ class MainWindow:
             self.device_combo.set(names[0])
             self.conn_status.config(text="Verbunden", fg="green")
         elif len(names) == 0:
-            self.conn_status.config(text="Kein GerÃ¤t gefunden", fg="red")
+            self.conn_status.config(text="Kein GerÃƒÂ¤t gefunden", fg="red")
         else:
             current = self.device_combo.get()
             if current in names:
                 self.device_combo.set(current)
-            self.conn_status.config(text=f"{len(names)} GerÃ¤te verf\u00fcgbar", fg="green")
+            self.conn_status.config(text=f"{len(names)} GerÃƒÂ¤te verf\u00fcgbar", fg="green")
         self._refresh_tray_menu()
 
     def _refresh_tray_menu(self):
@@ -601,9 +601,9 @@ class MainWindow:
                                        checked=lambda item, d=d: str(item) == current_device)
                       for d in devices]
                 )
-                menu_items.append(pystray.MenuItem("GerÃ¤t", device_menu))
+                menu_items.append(pystray.MenuItem("GerÃƒÂ¤t", device_menu))
             elif len(devices) == 1:
-                menu_items.append(pystray.MenuItem(f"GerÃ¤t: {devices[0]}", None, enabled=False))
+                menu_items.append(pystray.MenuItem(f"GerÃƒÂ¤t: {devices[0]}", None, enabled=False))
 
             menu_items.extend([
                 pystray.MenuItem("Nach Updates suchen", lambda: self.check_for_update()),
@@ -696,10 +696,10 @@ class MainWindow:
                     self.device_combo.configure(values=names)
                     self.device_combo.set(names[0])
                     self.root.after(0, lambda: self.conn_status.config(
-                        text="GerÃ¤t gef\u00fcllt", fg="green"))
+                        text="GerÃƒÂ¤t gef\u00fcllt", fg="green"))
                 else:
                     self.root.after(0, lambda: self.conn_status.config(
-                        text=f"GerÃ¤te: {', '.join(names)}", fg="orange"))
+                        text=f"GerÃƒÂ¤te: {', '.join(names)}", fg="orange"))
             except Exception as e:
                 err = str(e)
                 if "EMAIL_INVALID" in err:
@@ -829,10 +829,10 @@ class MainWindow:
                     )
             device_submenu_items.append(pystray.Menu.SEPARATOR)
             device_submenu_items.append(
-                pystray.MenuItem("GerÃ¤te neu laden", refresh_devices)
+                pystray.MenuItem("GerÃƒÂ¤te neu laden", refresh_devices)
             )
             device_menu = pystray.Menu(*device_submenu_items)
-            menu_items.append(pystray.MenuItem("GerÃ¤t", device_menu))
+            menu_items.append(pystray.MenuItem("GerÃƒÂ¤t", device_menu))
 
             menu_items.extend([
                 pystray.MenuItem("Nach Updates suchen", lambda: self.check_for_update()),
@@ -888,7 +888,7 @@ class MainWindow:
                         self.root.after(0, lambda v=remote: messagebox.showinfo(
                             "Update", f"Neue Version v{v} verf\u00fcgbar,\n"
                                       f"aber der Build ist noch nicht abgeschlossen.\n"
-                                      f"Bitte spÃ¤ter erneut versuchen."))
+                                      f"Bitte spÃƒÂ¤ter erneut versuchen."))
                     return
 
             self.root.after(0, lambda: messagebox.showinfo(
