@@ -47,9 +47,9 @@ def start_bridge_components(cfg):
     try:
         port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
         threading.Thread(target=port80_server.serve_forever, daemon=True).start()
-        log.info("Zusätzlicher Listener auf 127.0.0.1:80")
+        log.info("ZusÃ¤tzlicher Listener auf 127.0.0.1:80")
     except Exception as e:
-        log.debug(f"Port 80 nicht verfügbar: {e}")
+        log.debug(f"Port 80 nicht verfÃ¼gbar: {e}")
 
     return server
 
