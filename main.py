@@ -243,9 +243,20 @@ def start_bridge_components(cfg):
     config = cfg
     from myjd import MyJDownloader
     myjd = MyJDownloader(cfg["myjd_email"], cfg["myjd_password"], cfg["myjd_device_name"])
-    myjd.connect()
-    myjd.list_devices()
-    log.info("MyJDownloader verbunden")
+    
+    # Retry initial connect (API kann kurzzeitig nicht erreichbar sein)
+    for attempt in range(5):
+        try:
+            myjd.connect()
+            myjd.list_devices()
+            log.info("MyJDownloader verbunden")
+            break
+        except Exception as e:
+            log.warning(f"Verbindung {attempt+1}/5 fehlgeschlagen: {e}")
+            time.sleep(3)
+    else:
+        log.error("MyJDownloader konnte nicht verbunden werden")
+        raise Exception("MyJDownloader nicht erreichbar")
 
     host = cfg.get("listen_host", "127.0.0.1")
     port = cfg.get("cnl_port", 9666)

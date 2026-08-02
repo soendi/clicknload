@@ -24,7 +24,7 @@ class MyJDownloader:
 
     def _request_with_timeout(self, original_request):
         def wrapper(*args, **kwargs):
-            kwargs.setdefault('timeout', (5, 30))  # connect=5s, read=30s
+            kwargs['timeout'] = (10, 30)  # connect=10s, read=30s (erzwingen)
             return original_request(*args, **kwargs)
         return wrapper
 
