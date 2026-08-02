@@ -254,8 +254,14 @@ class MyJDownloader:
         import time
         lg = self._device.linkgrabber
 
-        content_b64 = base64.b64encode(dlc_content.encode("utf-8")).decode()
-        log.info(f"Sende DLC ({len(dlc_content)} Bytes) an '{self.device_name}'")
+        # DLC-Content als Bytes verarbeiten
+        if isinstance(dlc_content, str):
+            dlc_bytes = dlc_content.encode("utf-8")
+        else:
+            dlc_bytes = dlc_content
+        
+        content_b64 = base64.b64encode(dlc_bytes).decode()
+        log.info(f"Sende DLC ({len(dlc_bytes)} Bytes) an '{self.device_name}'")
         result = self._call(lg.add_container, "dlc", content_b64)
         log.info(f"DLC Job-ID: {result.get('id')}")
 

@@ -119,6 +119,78 @@ def check_package_and_notify(package_name, link_count, autostart_enabled=True):
     t.start()
     log.debug(f"Paket-Prüf-Thread gestartet für '{package_name}'")
 
+def start_dlc_watcher(download_folder=None):
+    """Überwacht einen Ordner auf neue .dlc-Dateien und verarbeitet sie."""
+    global myjd, config
+    
+    if download_folder is None:
+        download_folder = os.path.join(os.path.expanduser("~"), "Downloads")
+    
+    # Stelle sicher dass der Ordner existiert
+    if not os.path.isdir(download_folder):
+        log.warning(f"DLC-Watcher: Ordner '{download_folder}' existiert nicht")
+        return
+    
+    # Merke bereits gesehene Dateien (Set von Dateinamen oder Timestamps)
+    seen_files = set()
+    # Initial-Scan: merke existierende .dlc-Dateien
+    try:
+        for f in os.listdir(download_folder):
+            if f.lower().endswith('.dlc'):
+                full = os.path.join(download_folder, f)
+                seen_files.add(full)
+    except Exception:
+        pass
+    
+    log.info(f"DLC-Watcher gestartet auf '{download_folder}'")
+    
+    def _watch():
+        while True:
+            try:
+                time.sleep(5)
+                if not myjd:
+                    continue
+                
+                for f in os.listdir(download_folder):
+                    if not f.lower().endswith('.dlc'):
+                        continue
+                    full = os.path.join(download_folder, f)
+                    if full in seen_files:
+                        continue
+                    
+                    seen_files.add(full)
+                    
+                    try:
+                        log.info(f"DLC-Watcher: '{f}' gefunden, verarbeite...")
+                        with open(full, 'rb') as fh:
+                            dlc_content = fh.read()
+                        
+                        result, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
+                        
+                        log.info(f"DLC-Watcher: '{f}' verarbeitet ({len(packages)} Paket(e))")
+                        
+                        for pkg in packages:
+                            pkg_name = pkg.get("name", f)
+                            link_count = pkg.get("link_count", 0)
+                            show_transfer_toast(pkg_name, link_count, config.get("autostart_downloads", True))
+                        
+                        # Lösche die .dlc-Datei
+                        try:
+                            os.remove(full)
+                            log.info(f"DLC-Watcher: '{f}' gelöscht")
+                        except Exception as e:
+                            log.warning(f"DLC-Watcher: '{f}' konnte nicht gelöscht werden: {e}")
+                    
+                    except Exception as e:
+                        log.error(f"DLC-Watcher: Fehler bei '{f}': {e}")
+            
+            except Exception as e:
+                log.error(f"DLC-Watcher-Fehler: {e}")
+                time.sleep(10)
+    
+    t = threading.Thread(target=_watch, daemon=True)
+    t.start()
+
 GREEN_TRAY_ICON = None
 
 def load_tray_icon():
@@ -188,6 +260,9 @@ def start_bridge_components(cfg):
         log.info("Zusaetzlicher Listener auf 127.0.0.1:80")
     except Exception as e:
         log.debug(f"Port 80 nicht verfuegbar: {e}")
+
+    # Starte DLC-Ordner-Watcher (Downloads-Verzeichnis)
+    start_dlc_watcher()
 
     return server
 
