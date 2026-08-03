@@ -646,6 +646,9 @@ def main():
                 win = MainWindow()
                 set_gui_window(win)
                 win._start_bridge()
+                if registry_read("start_in_systray", "0") == "1":
+                    win.root.withdraw()
+                    win._show_tray()
                 win.run()
             else:
                 log.info("Keine Config – starte GUI")
