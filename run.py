@@ -578,6 +578,9 @@ def show_setup_wizard(prefill=None):
                 registry_write(k, str(v) if not isinstance(v, bool) else ("1" if v else "0"))
             root.destroy()
             import ctypes
+            # Als eigenstaendige Instanz starten, sonst erbt der elevierte Prozess die
+            # PyInstaller-Umgebung des Parents und stirbt in der Bootloader-Pruefung.
+            os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
             ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, "/install", None, 1)
             return
 
@@ -616,7 +619,8 @@ def start_bridge(root=None):
     installed_exe = os.path.join(INSTALL_DIR, "ClickNLoadBridge.exe")
     if os.path.exists(installed_exe) and EXE_PATH != installed_exe:
         log.info(f"Starte installierte Version: {installed_exe}")
-        subprocess.Popen([installed_exe, "/start"], cwd=INSTALL_DIR)
+        subprocess.Popen([installed_exe, "/start"], cwd=INSTALL_DIR,
+                         env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
         return
     log.info("Starte Bridge ...")
     os.chdir(CONFIG_DIR)

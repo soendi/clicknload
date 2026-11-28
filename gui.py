@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.0"
+CURRENT_VERSION = "2.2.2.1"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -1228,7 +1228,11 @@ class MainWindow:
 
     def _launch_installer(self, path, version):
         log.info(f"Starte Installation v{version}...")
-        subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
+        # Ohne PyInstaller-Umgebung starten: der Installer startet am Ende die neue
+        # Version, die sonst unser _MEI-Verzeichnis erben wuerde (Bootloader-Fehler).
+        env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
+        subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
+                         env=env)
         self.root.after(1000, self._on_exit)
 
     def show_toast(self, package_name, link_count, autostart_enabled=True):

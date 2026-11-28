@@ -22,7 +22,11 @@ jobs:
           python-version: '3.14'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller
+        # PyInstaller 6.22.1 fuehrt eine Bootloader-Validierung des Elternprozesses ein,
+        # die bei selbst gestarteten Instanzen mit "Security validation failure:
+        # unexpected name of application's home directory" abbricht. Darum auf der
+        # letzten Version davor festnageln.
+        run: pip install -r requirements.txt "pyinstaller==6.22.0"
 
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name "ClickNLoadBridge" --version-file version_info.txt --icon icon.ico --hidden-import myjd --hidden-import main --hidden-import gui --hidden-import pythoncom --hidden-import win32com.client --hidden-import win32com --hidden-import customtkinter --collect-all pywin32 --collect-all customtkinter run.py --distpath dist
