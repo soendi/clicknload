@@ -31,6 +31,41 @@ jobs:
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name "ClickNLoadBridge" --version-file version_info.txt --icon icon.ico --hidden-import myjd --hidden-import main --hidden-import gui --hidden-import pythoncom --hidden-import win32com.client --hidden-import win32com --hidden-import customtkinter --collect-all pywin32 --collect-all customtkinter run.py --distpath dist
 
+      # Startet die gebaute EXE einmal. Scheitert der PyInstaller-Bootloader
+      # (z.B. "Security validation failure: ..."), laeuft nie Python, also
+      # entsteht auch die Logdatei nicht -> Smoke-Test schlaegt fehl, bevor
+      # ein Release erzeugt wird.
+      - name: Smoke-Test EXE-Start
+        shell: pwsh
+        run: |
+          $exe = "dist\ClickNLoadBridge.exe"
+          $marker = "dist\cnlb_fehler.txt"
+          Remove-Item $marker -ErrorAction SilentlyContinue
+
+          $proc = Start-Process -FilePath $exe -PassThru
+          $started = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            if (Test-Path $marker) { $started = $true; break }
+            $proc.Refresh()
+            if ($proc.HasExited) { break }
+          }
+
+          $title = ""
+          if (-not $proc.HasExited) { $title = $proc.MainWindowTitle }
+
+          Get-Process ClickNLoadBridge -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $marker -ErrorAction SilentlyContinue
+
+          if (-not $started) {
+            Write-Host "EXE-Start fehlgeschlagen."
+            try { $proc.Refresh(); Write-Host "ExitCode: $($proc.ExitCode)" } catch { Write-Host "ExitCode: nicht verfuegbar" }
+            Write-Host "Fenstertitel: '$title'"
+            throw "Smoke-Test: die EXE hat keinen Python-Start erreicht (Bootloader-Fehler?)."
+          }
+
+          Write-Host "Smoke-Test OK: EXE gestartet, Logdatei angelegt (Fenstertitel: '$title')."
+
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
