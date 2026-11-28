@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # Manuell ausloesbar, um Build und Smoke-Test ohne Release zu pruefen.
+  workflow_dispatch:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -73,6 +75,7 @@ jobs:
         run: iscc Installer\setup.iss
 
       - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/')
         run: gh release create "${{ github.ref_name }}" dist/ClickNLoadBridge_Setup.exe --title "${{ github.ref_name }}" --notes "Automatischer Build" --repo ${{ github.repository }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
