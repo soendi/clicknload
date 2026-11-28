@@ -12,6 +12,8 @@ import urllib.parse
 import re
 import queue
 
+from myjd import DlcAcceptedError
+
 log = logging.getLogger("cnl")
 
 # Queue für GUI-Operationen (toast, etc.) vom Server-Thread zum Haupt-Thread
@@ -119,6 +121,62 @@ def check_package_and_notify(package_name, link_count, autostart_enabled=True):
     t.start()
     log.debug(f"Paket-Prüf-Thread gestartet für '{package_name}'")
 
+# Wartezeit bis zum erneuten Versuch einer fehlgeschlagenen .dlc (verdoppelt sich je Fehlversuch)
+DLC_RETRY_DELAY = 5 * 60
+DLC_RETRY_MAX_DELAY = 60 * 60
+# Nachbereitung, wenn der Container angenommen wurde, aber Pakete/Autostart noch fehlen
+DLC_FOLLOWUP_DELAY = 15
+DLC_FOLLOWUP_ATTEMPTS = 8
+
+
+def _retry_delay(attempts):
+    """Wartezeit nach dem n-ten Fehlversuch (verdoppelt sich, gedeckelt)."""
+    return min(DLC_RETRY_DELAY * 2 ** (attempts - 1), DLC_RETRY_MAX_DELAY)
+
+
+def _finish_dlc_later(before, autostart, label):
+    """Holt Verschieben/Starten nach angenommenem Container nach – ohne erneuten Upload."""
+    delay = DLC_FOLLOWUP_DELAY
+    for attempt in range(1, DLC_FOLLOWUP_ATTEMPTS + 1):
+        time.sleep(delay)
+        if not myjd:
+            return
+        try:
+            packages = myjd.finish_dlc(before, autostart)
+        except Exception as e:
+            log.warning(f"DLC-Nachbereitung '{label}' ({attempt}/{DLC_FOLLOWUP_ATTEMPTS}) fehlgeschlagen: {e}")
+            delay = _retry_delay(attempt)
+            continue
+        if packages:
+            log.info(f"DLC-Nachbereitung '{label}' erledigt: {len(packages)} Paket(e)")
+            for pkg in packages:
+                show_transfer_toast(pkg.get("name", label), pkg.get("link_count", 0), autostart)
+            return
+        delay = min(delay * 2, DLC_RETRY_MAX_DELAY)
+    log.error(f"DLC-Nachbereitung '{label}' aufgegeben – Pakete bitte im Linkgrabber prüfen")
+
+
+def _start_dlc_followup(before, autostart, label):
+    """Startet die Nachbereitung im Hintergrund."""
+    threading.Thread(target=_finish_dlc_later, args=(before, autostart, label),
+                     daemon=True, name="dlc-followup").start()
+
+def _dlc_file_is_stable(full, pending):
+    """Prüft, ob eine .dlc fertig geschrieben ist (Größe seit letztem Durchlauf unverändert)."""
+    try:
+        size = os.stat(full).st_size
+    except OSError:
+        return False
+    if not size:
+        return False  # gerade erst angelegt
+    if pending.get(full) != size:
+        # Erster Fund oder Datei wird noch geschrieben -> nächsten Durchlauf abwarten
+        pending[full] = size
+        log.info(f"DLC-Watcher: '{os.path.basename(full)}' wird noch geschrieben ({size} Bytes) – warte")
+        return False
+    pending.pop(full, None)
+    return True
+
 def start_dlc_watcher(download_folder=None):
     """Überwacht einen Ordner auf neue .dlc-Dateien und verarbeitet sie."""
     global myjd, config
@@ -133,6 +191,10 @@ def start_dlc_watcher(download_folder=None):
     
     # Merke bereits gesehene Dateien (Set von Dateinamen oder Timestamps)
     seen_files = set()
+    # Pfad -> zuletzt gesehene Dateigröße
+    pending = {}
+    # Pfad -> (Fehlversuche, Zeitpunkt des nächsten Versuchs) für fehlgeschlagene Dateien
+    retries = {}
     # Initial-Scan: merke existierende .dlc-Dateien
     try:
         for f in os.listdir(download_folder):
@@ -148,6 +210,11 @@ def start_dlc_watcher(download_folder=None):
         while True:
             try:
                 time.sleep(5)
+                # Einträge für inzwischen verschwundene Dateien verwerfen
+                for path in {*pending, *retries}:
+                    if not os.path.exists(path):
+                        pending.pop(path, None)
+                        retries.pop(path, None)
                 if not myjd:
                     continue
                 
@@ -158,31 +225,48 @@ def start_dlc_watcher(download_folder=None):
                     if full in seen_files:
                         continue
                     
-                    seen_files.add(full)
-                    
+                    attempts, retry_at = retries.get(full, (0, 0))
+                    if time.time() < retry_at:
+                        # Fehlversuch: erst nach Ablauf der Wartezeit erneut
+                        continue
+
+                    if not _dlc_file_is_stable(full, pending):
+                        continue
+
                     try:
-                        log.info(f"DLC-Watcher: '{f}' gefunden, verarbeite...")
                         with open(full, 'rb') as fh:
                             dlc_content = fh.read()
-                        
-                        result, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
-                        
-                        log.info(f"DLC-Watcher: '{f}' verarbeitet ({len(packages)} Paket(e))")
-                        
-                        for pkg in packages:
-                            pkg_name = pkg.get("name", f)
-                            link_count = pkg.get("link_count", 0)
-                            show_transfer_toast(pkg_name, link_count, config.get("autostart_downloads", True))
-                        
-                        # Lösche die .dlc-Datei
                         try:
-                            os.remove(full)
-                            log.info(f"DLC-Watcher: '{f}' gelöscht")
-                        except Exception as e:
-                            log.warning(f"DLC-Watcher: '{f}' konnte nicht gelöscht werden: {e}")
-                    
+                            _, packages = myjd.add_dlc(
+                                dlc_content, autostart=config.get("autostart_downloads", True))
+                        except DlcAcceptedError as e:
+                            # Container liegt bereits bei JDownloader: nicht erneut hochladen,
+                            # aber Verschieben/Starten im Hintergrund nachholen.
+                            log.warning(f"DLC-Watcher: '{f}' angenommen, danach Fehler: {e} – "
+                                        f"Nachbereitung läuft im Hintergrund")
+                            _start_dlc_followup(e.before, e.autostart, f)
+                        else:
+                            log.info(f"DLC-Watcher: '{f}' verarbeitet ({len(packages)} Paket(e))")
+                            for pkg in packages:
+                                show_transfer_toast(pkg.get("name", f), pkg.get("link_count", 0),
+                                                    config.get("autostart_downloads", True))
                     except Exception as e:
-                        log.error(f"DLC-Watcher: Fehler bei '{f}': {e}")
+                        # Upload nicht angenommen: nach der Wartezeit erneut versuchen
+                        attempts += 1
+                        delay = _retry_delay(attempts)
+                        retries[full] = (attempts, time.time() + delay)
+                        log.error(f"DLC-Watcher: Fehler bei '{f}' (Versuch {attempts}): {e} – "
+                                  f"nächster Versuch in {max(1, delay // 60)} min")
+                        continue
+
+                    # Übertragen: Datei entfernen und als erledigt merken
+                    try:
+                        os.remove(full)
+                        log.info(f"DLC-Watcher: '{f}' gelöscht")
+                    except Exception as e:
+                        log.warning(f"DLC-Watcher: '{f}' konnte nicht gelöscht werden: {e}")
+                    seen_files.add(full)
+                    retries.pop(full, None)
             
             except Exception as e:
                 log.error(f"DLC-Watcher-Fehler: {e}")
@@ -538,7 +622,18 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
         if raw.startswith('dlc='):
             dlc_content = urllib.parse.unquote(raw[4:])
         log.info(f"DLC empfangen ({len(dlc_content)} Bytes)")
-        result, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
+
+        hint = None
+        try:
+            _, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
+        except DlcAcceptedError as e:
+            # Container liegt bereits bei JDownloader – ein erneuter Upload des
+            # Clients würde doppelte Pakete anlegen, also Erfolg mit Hinweis melden.
+            log.warning(f"DLC angenommen, Paketabfrage fehlgeschlagen: {e} – Nachbereitung läuft im Hintergrund")
+            packages = []
+            hint = ("Container wurde von JDownloader angenommen, die Paketabfrage schlug aber fehl. "
+                    "Bitte nicht erneut senden – Verschieben/Starten wird nachgeholt.")
+            _start_dlc_followup(e.before, e.autostart, "DLC")
 
         # Check each package status and show toast
         for pkg in packages:
@@ -547,11 +642,16 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             show_transfer_toast(pkg_name, link_count, config.get("autostart_downloads", True))
             check_package_and_notify(pkg_name, link_count, config.get("autostart_downloads", True))
 
+        response = {"status": "ok", "packages": packages}
+        if hint:
+            response["accepted"] = True
+            response["warning"] = hint
+
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self._cors_headers()
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "ok", "packages": packages}).encode())
+        self.wfile.write(json.dumps(response).encode())
 
     def handle_api_links(self, raw):
         try:

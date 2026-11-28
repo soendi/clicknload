@@ -1,6 +1,7 @@
 import myjdapi
 import logging
 import time
+import base64
 import requests
 import threading
 
@@ -8,6 +9,85 @@ log = logging.getLogger("cnl")
 
 # Globaler Request-Timeout (connect=5s, read=30s)
 requests.adapters.DEFAULT_RETRIES = 3
+
+
+def _container_data_url(dlc_content):
+    """Verpackt Container-Inhalt als Data-URL.
+
+    JDownloader liest den 'content'-Parameter von /linkgrabberv2/addContainer
+    per getInputStreamFromBase64DataURL() ein und verlangt dort die Form
+    '...;base64,<base64>'. Reines Base64 wird mit 'Invalid DataURL'
+    abgewiesen und die API antwortet mit INTERNAL_SERVER_ERROR.
+    """
+    if isinstance(dlc_content, str):
+        dlc_bytes = dlc_content.encode("utf-8")
+    else:
+        dlc_bytes = dlc_content
+    return "data:application/dlc;base64," + base64.b64encode(dlc_bytes).decode()
+
+# Fehlerarten, bei denen eine Neuverbindung helfen kann (Session/Verbindung).
+_RECONNECT_ERRORS = tuple(
+    getattr(myjdapi, name) for name in (
+        "MYJDConnectionException",
+        "MYJDSessionException",
+        "MYJDTokenInvalidException",
+        "MYJDDecodeException",
+    ) if hasattr(myjdapi, name)
+) + (
+    requests.exceptions.RequestException,
+    ConnectionError,
+    TimeoutError,
+)
+
+# Kurzhinweise zu Fehlerarten, die JDownloader bzw. der Connection-Server meldet
+_ERROR_HINTS = {
+    "INTERNAL_SERVER_ERROR": "JDownloader konnte den Aufruf nicht verarbeiten",
+    "BAD_PARAMETERS": "Parameter wurden abgelehnt",
+    "AUTH_FAILED": "Anmeldung am Gerät fehlgeschlagen (Zugangsdaten prüfen)",
+    "FILE_NOT_FOUND": "Datei auf dem Gerät nicht gefunden",
+    "API_COMMAND_NOT_FOUND": "Befehl wird von dieser JDownloader-Version nicht unterstützt",
+    "API_INTERFACE_NOT_FOUND": "Schnittstelle wird von dieser JDownloader-Version nicht unterstützt",
+    "OVERLOAD": "Gerät ist überlastet",
+    "TOO_MANY_REQUESTS": "zu viele Anfragen",
+    "MAINTENANCE": "MyJDownloader ist in Wartung",
+    "OUTDATED": "veraltete API-Version",
+}
+
+
+def _describe_error(exc):
+    """Kurze Fehlerbeschreibung (Quelle/Typ + Hinweis) ohne den Request-Dump von myjdapi."""
+    source = getattr(exc, "source", None)
+    err_type = None
+    for line in str(exc).splitlines():
+        line = line.strip()
+        if line.startswith("TYPE:"):
+            err_type = line.split(":", 1)[1].strip()
+            break
+    if not err_type:
+        err_type = exc.__class__.__name__
+    label = f"{source}/{err_type}" if source else err_type
+    hint = _ERROR_HINTS.get(err_type.upper())
+    return f"{label} – {hint}" if hint else label
+
+
+def _needs_reconnect(exc):
+    """Nur echte Session-/Verbindungsfehler rechtfertigen eine Neuverbindung."""
+    return isinstance(exc, _RECONNECT_ERRORS)
+
+
+class DlcAcceptedError(Exception):
+    """Container wurde von JDownloader angenommen, die Nachbereitung fehlt noch.
+
+    Ein erneutes Hochladen würde doppelte Pakete erzeugen. `before` ist der
+    Linkgrabber-Bestand vor dem Upload, damit finish_dlc() die neuen Pakete
+    später ohne erneuten Upload findet.
+    """
+
+    def __init__(self, message, before=None, autostart=False):
+        super().__init__(message)
+        self.before = before or {}
+        self.autostart = autostart
+
 
 class MyJDownloader:
     def __init__(self, email, password, device_name):
@@ -81,29 +161,29 @@ class MyJDownloader:
     def _call(self, func, *args, **kwargs):
         with self._lock:
             self._ensure_connected()
-            try:
-                result = func(*args, **kwargs)
-                self._last_call = time.time()
-                return result
-            except Exception as e:
-                err_str = str(e).lower()
-                log.info(f"API-Fehler, versuche Neuverbindung: {e}")
-                for attempt in range(3):
-                    try:
-                        self._api.connect(self.email, self.password)
-                        self._device = None
-                        self.list_devices()
-                        return func(*args, **kwargs)
-                    except Exception as e2:
-                        log.warning(f"Neuverbindung {attempt+1}/3 fehlgeschlagen: {e2}")
-                        time.sleep(2)
-                log.error(f"MyJDownloader-Verbindung verloren – wechsle auf rotes Icon")
+            last_error = None
+            for attempt in range(4):
                 try:
-                    from main import set_tray_icon_red
-                    set_tray_icon_red()
-                except Exception:
-                    pass
-                raise
+                    result = func(*args, **kwargs)
+                    self._last_call = time.time()
+                    return result
+                except Exception as e:
+                    last_error = e
+                    if not _needs_reconnect(e):
+                        # Fehler von JDownloader bzw. der API: die Verbindung steht,
+                        # eine Neuverbindung würde daran nichts ändern.
+                        message = _describe_error(e)
+                        log.error(f"JDownloader-Fehler: {message}")
+                        raise RuntimeError(f"JDownloader-Fehler: {message}") from e
+                    if attempt == 3:
+                        break
+                    log.warning(f"Verbindungs-/Sessionfehler ({_describe_error(e)}), versuche Neuverbindung")
+                    time.sleep(2)
+                    self._api.connect(self.email, self.password)
+                    self._device = None
+                    self.list_devices()
+            log.error("MyJDownloader-Verbindung verloren – beim nächsten Aufruf wird neu verbunden")
+            raise last_error
 
     def add_links(self, urls, package_name=None, passwords=None, autostart=False):
         if isinstance(urls, str):
@@ -132,28 +212,6 @@ class MyJDownloader:
         result = self._call(self._device.linkgrabber.add_links, [params])
         log.info(f"Linkgrabber Result: {result}")
         return result
-
-    def remove_offline_packages(self, package_name=None):
-        self._ensure_connected()
-        lg = self._device.linkgrabber
-        pkgs = self._call(lg.query_packages)
-        if not pkgs:
-            log.debug("remove_offline: keine Pakete im Linkgrabber")
-            return []
-        removed = []
-        log.debug(f"remove_offline: {len(pkgs)} Pakete gefunden")
-        for p in pkgs:
-            name = p.get("name", "?")
-            online = p.get("onlineCount", 0)
-            offline = p.get("offlineCount", 0)
-            unknown = p.get("unknownCount", 0)
-            temp_unk = p.get("tempUnknownCount", 0)
-            total = p.get("childCount", 1)
-            log.debug(f"  Paket '{name}': online={online} offline={offline} unknown={unknown} temp_unk={temp_unk} total={total}")
-            if temp_unk == 0 and offline > 0 and online + offline + unknown == total:
-                log.info(f"Offline erkannt: {offline}/{total} offline – Paket '{name}'")
-                removed.append({"name": name, "offline": offline, "total": total, "uuid": p.get("uuid")})
-        return removed
 
     def check_package_status(self, package_name, wait_seconds=2):
         """Check if a package has any offline links. Einmaliger Versuch, kein Lock."""
@@ -250,53 +308,64 @@ class MyJDownloader:
 
     def add_dlc(self, dlc_content, autostart=False):
         self._ensure_connected()
-        import base64
-        import time
         lg = self._device.linkgrabber
 
-        # DLC-Content als Bytes verarbeiten
-        if isinstance(dlc_content, str):
-            dlc_bytes = dlc_content.encode("utf-8")
-        else:
-            dlc_bytes = dlc_content
-        
-        content_b64 = base64.b64encode(dlc_bytes).decode()
-        log.info(f"Sende DLC ({len(dlc_bytes)} Bytes) an '{self.device_name}'")
-        result = self._call(lg.add_container, "dlc", content_b64)
-        log.info(f"DLC Job-ID: {result.get('id')}")
+        # Bestand vor dem Upload merken (UUID -> Linkanzahl): nur Pakete, die dieser
+        # Container neu anlegt oder erweitert, dürfen verschoben/gestartet werden.
+        before = {p.get("uuid"): p.get("childCount", 0)
+                  for p in (self._call(lg.query_packages) or [])}
 
-        pkgs = None
+        content = _container_data_url(dlc_content)
+        log.info(f"Sende DLC ({len(content)} Bytes Data-URL) an '{self.device_name}'")
+        result = self._call(lg.add_container, "dlc", content)
+        log.info(f"DLC Job-ID: {result.get('id') if isinstance(result, dict) else None}")
+
         for attempt in range(10 if autostart else 1):
             time.sleep(3)
-            pkgs = self._call(lg.query_packages)
-            if pkgs:
-                total_links = sum(p.get("childCount", 0) for p in pkgs)
-                log.info(f"Paket(e) gefunden nach {(attempt+1)*3}s: {len(pkgs)} Paket(e), {total_links} Link(s)")
-                for p in pkgs:
-                    log.info(f"  - {p.get('name', '?')}: {p.get('childCount', 0)} Link(s)")
-                break
+            try:
+                package_info = self.finish_dlc(before, autostart)
+            except Exception as e:
+                # Container ist angenommen – Nachbereitung kann später nachgeholt werden.
+                raise DlcAcceptedError(str(e), before, autostart) from e
+            if package_info:
+                total_links = sum(p["link_count"] for p in package_info)
+                log.info(f"Neue Pakete nach {(attempt+1)*3}s: {len(package_info)} Paket(e), {total_links} Link(s)")
+                return result, package_info
             log.info(f"Warte auf Pakete... ({attempt+1}/10)")
 
-        package_info = []
-        if pkgs:
-            for p in pkgs:
-                package_info.append({
-                    "name": p.get("name", "?"),
-                    "link_count": p.get("childCount", 0),
-                })
-            if autostart:
-                try:
-                    puids = [p["uuid"] for p in pkgs]
-                    self._call(lg.move_to_downloadlist, [], puids)
-                    log.info("Paket(e) in Download-Liste verschoben")
-                except Exception as e:
-                    log.error(f"move_to_downloadlist fehlgeschlagen: {e}")
-                try:
-                    self._call(self._device.downloadcontroller.start_downloads)
-                    log.info("Downloads gestartet (autostart)")
-                except Exception as e:
-                    log.error(f"start_downloads fehlgeschlagen: {e}")
-        else:
-            log.warning("Keine Pakete nach DLC-Zugabe gefunden")
+        log.warning("Keine neuen Pakete nach DLC-Zugabe gefunden")
+        return result, []
 
-        return result, package_info
+    def finish_dlc(self, before, autostart):
+        """Ermittelt die durch den Container neuen Pakete und startet sie ggf.
+
+        `before` ist der Linkgrabber-Bestand vor dem Upload. Ohne erneuten Upload,
+        daher auch später als Nachbereitung aufrufbar. Gibt die Paketliste zurück;
+        leer, solange der Crawl noch nichts angelegt hat.
+        """
+        self._ensure_connected()
+        lg = self._device.linkgrabber
+
+        pkgs = self._call(lg.query_packages) or []
+        # Unbekannte UUID (-1) = neues Paket; bekannte nur, wenn Links dazugekommen sind
+        new_pkgs = [p for p in pkgs if p.get("childCount", 0) > before.get(p.get("uuid"), -1)]
+        if not new_pkgs:
+            return []
+
+        for p in new_pkgs:
+            log.info(f"  - {p.get('name', '?')}: {p.get('childCount', 0)} Link(s)")
+
+        if autostart:
+            try:
+                self._call(lg.move_to_downloadlist, [], [p["uuid"] for p in new_pkgs])
+                log.info("Neue Paket(e) in Download-Liste verschoben")
+            except Exception as e:
+                log.error(f"move_to_downloadlist fehlgeschlagen: {e}")
+            try:
+                self._call(self._device.downloadcontroller.start_downloads)
+                log.info("Downloads gestartet (autostart)")
+            except Exception as e:
+                log.error(f"start_downloads fehlgeschlagen: {e}")
+
+        return [{"name": p.get("name", "?"), "link_count": p.get("childCount", 0)}
+                for p in new_pkgs]
