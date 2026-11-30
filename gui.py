@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.5"
+CURRENT_VERSION = "2.2.2.6"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -474,7 +474,7 @@ class MainWindow:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("ClickNLoad Bridge")
-        self.root.geometry("800x600")
+        self.root.geometry("800x615")
         self.root.minsize(700, 500)
         self.root.configure(bg=self.BG)
 

@@ -1,5 +1,5 @@
 #define MyAppName "ClickNLoad Bridge"
-#define MyAppVersion "2.2.2.5"
+#define MyAppVersion "2.2.2.6"
 #define MyAppPublisher "Lukas Sonderegger"
 #define MyAppURL "https://github.com/soendi/clicknload"
 #define MyAppExeName "ClickNLoadBridge.exe"
