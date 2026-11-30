@@ -200,6 +200,49 @@ def stop_container_watcher():
     return True
 
 
+# FOLDERID_Downloads: der vom Benutzer eingestellte Downloads-Ordner, auch bei
+# OneDrive-Umleitung. %USERPROFILE%\Downloads ist nur der Rückfallwert.
+FOLDERID_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"
+
+
+def _known_folder_path(guid):
+    """Pfad einer Windows-Known-Folder-GUID (SHGetKnownFolderPath)."""
+    import ctypes
+    import ctypes.wintypes
+    import uuid
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.wintypes.DWORD),
+                    ("Data2", ctypes.wintypes.WORD),
+                    ("Data3", ctypes.wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    folder_id = GUID.from_buffer_copy(uuid.UUID(guid).bytes_le)
+    path = ctypes.c_wchar_p()
+    result = ctypes.windll.shell32.SHGetKnownFolderPath(
+        ctypes.byref(folder_id), 0, None, ctypes.byref(path))
+    if result != 0 or not path.value:
+        raise OSError(f"SHGetKnownFolderPath fehlgeschlagen (0x{result & 0xFFFFFFFF:08X})")
+    try:
+        return path.value
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(path)
+
+
+def get_downloads_folder():
+    r"""Downloads-Ordner des Benutzers über den Windows-Known-Folder.
+
+    Fällt auf %USERPROFILE%\Downloads zurück, wenn die Abfrage scheitert.
+    """
+    try:
+        folder = _known_folder_path(FOLDERID_DOWNLOADS)
+        if folder:
+            return folder
+    except Exception as e:
+        log.debug(f"Downloads-Ordner per Known Folder nicht ermittelbar: {e}")
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
 def start_container_watcher(download_folder=None):
     """Überwacht einen Ordner auf neue Container-Dateien (.dlc/.ccf/.rsdf)."""
     global myjd, config, _watcher_stop, _watcher_thread
@@ -215,7 +258,7 @@ def start_container_watcher(download_folder=None):
     stop_event = _watcher_stop
     
     if download_folder is None:
-        download_folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        download_folder = get_downloads_folder()
     
     # Stelle sicher dass der Ordner existiert
     if not os.path.isdir(download_folder):

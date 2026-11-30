@@ -416,9 +416,17 @@ def _send_dlc_direct(dlc_content, cfg, container_type="dlc"):
 def _delete_processed_download(path):
     """Loescht die .dlc nach erfolgreicher Uebergabe, wenn sie im Downloads-Ordner
     liegt - wie der Downloads-Watcher, damit sie nicht doppelt gesendet wird."""
-    downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+    downloads_dirs = {
+        os.path.abspath(os.path.join(os.path.expanduser("~"), "Downloads")).lower()
+    }
     try:
-        if os.path.dirname(os.path.abspath(path)).lower() != os.path.abspath(downloads).lower():
+        # Gleicher Ordner wie der Watcher (Windows-Known-Folder, z. B. OneDrive).
+        from main import get_downloads_folder
+        downloads_dirs.add(os.path.abspath(get_downloads_folder()).lower())
+    except Exception as e:
+        log.debug(f"Downloads-Ordner nicht ermittelbar: {e}")
+    try:
+        if os.path.dirname(os.path.abspath(path)).lower() not in downloads_dirs:
             return
         os.remove(path)
         log.info(f".dlc nach Uebergabe geloescht: {path}")

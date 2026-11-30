@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.3.0"
+CURRENT_VERSION = "2.2.3.1"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -864,6 +864,13 @@ class MainWindow:
             row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
 
+        self.downloads_label = tk.Label(main, text="", bg=self.BG, fg=self.FG_DIM,
+                                        font=("Segoe UI", 9), anchor="w",
+                                        justify="left", wraplength=520)
+        self.downloads_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        self._update_downloads_label()
+        row += 1
+
         self.dlc_assoc_var = tk.BooleanVar(value=is_dlc_association_enabled())
         chk(main, ".dlc/.ccf/.rsdf mit ClickNLoad Bridge \u00f6ffnen", self.dlc_assoc_var,
             self._on_toggle_dlc_assoc).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
@@ -901,6 +908,18 @@ class MainWindow:
         row += 1
 
         self._bridge_running = False
+
+    def _update_downloads_label(self):
+        """Zeigt den Ordner, den der Container-Watcher ueberwacht."""
+        try:
+            from main import get_downloads_folder
+            folder = get_downloads_folder()
+        except Exception as e:
+            log.debug(f"Downloads-Ordner nicht ermittelbar: {e}")
+            folder = ""
+        self.downloads_label.configure(
+            text=(f"Downloads-Ordner (wird automatisch \u00fcberwacht): {folder}"
+                  if folder else "Downloads-Ordner: unbekannt"))
 
     def _on_toggle_dlc_assoc(self):
         if self.dlc_assoc_var.get():
