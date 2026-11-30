@@ -1,5 +1,5 @@
 #define MyAppName "ClickNLoad Bridge"
-#define MyAppVersion "2.2.2.4"
+#define MyAppVersion "2.2.2.5"
 #define MyAppPublisher "Lukas Sonderegger"
 #define MyAppURL "https://github.com/soendi/clicknload"
 #define MyAppExeName "ClickNLoadBridge.exe"
@@ -60,6 +60,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickNL
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ClickNLoadBridge"; ValueData: """{app}\ClickNLoadBridge.exe"" /start"; Tasks: autostart; Flags: uninsdeletevalue
 ; App-Einstellungen in HKCU (wird bei Deinstallation entfernt, bei Update beibehalten)
 Root: HKCU; Subkey: "Software\ClickNLoadBridge"; Flags: uninsdeletekey
+; .dlc-Dateizuordnung pro Benutzer (HKCU\Software\Classes), ohne Adminrechte.
+; Doppelklick: "ClickNLoadBridge.exe" /dlc "<Datei>" - uebergibt den Container
+; an MyJDownloader (gleicher Weg wie der Downloads-Watcher).
+; Check: DlcAssociationWanted - bleibt aus, wenn der Benutzer die Zuordnung
+; in den Einstellungen abgeschaltet hat (dlc_assoc=0).
+Root: HKCU; Subkey: "Software\Classes\.dlc"; ValueType: string; ValueName: ""; ValueData: "ClickNLoadBridge.dlc"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\.dlc\OpenWithProgids"; ValueType: none; ValueName: "ClickNLoadBridge.dlc"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc"; ValueType: string; ValueName: ""; ValueData: "DLC-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "DLC-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"",0"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"" /dlc ""%1"""; Flags: uninsdeletekey; Check: DlcAssociationWanted
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "/uninstall"; Flags: runhidden
@@ -67,6 +78,17 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "/uninstall"; Flags: runhidden
 [Code]
 const
   APP_NAME = 'ClickNLoad Bridge';
+
+function DlcAssociationWanted: Boolean;
+var
+  Value: String;
+begin
+  { Erstinstallation und Updates legen die Zuordnung an. Hat der Benutzer sie
+    in den Einstellungen abgeschaltet (dlc_assoc=0), bleibt sie auch nach
+    einem Update aus. }
+  Result := not RegQueryStringValue(HKCU, 'Software\ClickNLoadBridge', 'dlc_assoc', Value)
+            or (Value <> '0');
+end;
 
 procedure RemoveAutostartTask;
 var

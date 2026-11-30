@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.4"
+CURRENT_VERSION = "2.2.2.5"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -320,6 +320,120 @@ def remove_autostart():
         log.warning(f"Autostart-Registry entfernen fehlgeschlagen: {e}")
         ok = False
     _delete_legacy_task()
+    return ok
+
+
+DLC_PROGID = "ClickNLoadBridge.dlc"
+DLC_EXT_KEY = r"Software\Classes\.dlc"
+DLC_PROGID_KEY = r"Software\Classes\ClickNLoadBridge.dlc"
+DLC_USERCHOICE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.dlc\UserChoice"
+
+
+def _notify_assoc_changed():
+    try:
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+
+
+def _dlc_command():
+    exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0])
+    return f'"{exe}" /dlc "%1"'
+
+
+def is_dlc_association_enabled():
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0, winreg.KEY_READ)
+        try:
+            progid, _ = winreg.QueryValueEx(key, "")
+        finally:
+            winreg.CloseKey(key)
+        if progid != DLC_PROGID:
+            return False
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             DLC_PROGID_KEY + r"\shell\open\command", 0, winreg.KEY_READ)
+        try:
+            command, _ = winreg.QueryValueEx(key, "")
+        finally:
+            winreg.CloseKey(key)
+        return "/dlc" in command
+    except OSError:
+        return False
+
+
+def setup_dlc_association():
+    """.dlc-Dateizuordnung pro Benutzer (HKCU) - ohne Adminrechte."""
+    try:
+        exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0])
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, DLC_PROGID)
+        finally:
+            winreg.CloseKey(key)
+
+        for path, values in (
+            (DLC_PROGID_KEY, {"": "DLC-Container", "FriendlyTypeName": "DLC-Container"}),
+            (DLC_PROGID_KEY + r"\DefaultIcon", {"": f'"{exe}",0'}),
+            (DLC_PROGID_KEY + r"\shell\open\command", {"": _dlc_command()}),
+        ):
+            key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, path)
+            try:
+                for name, value in values.items():
+                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+            finally:
+                winreg.CloseKey(key)
+
+        registry_write("dlc_assoc", "1")
+        _notify_assoc_changed()
+        log.info(".dlc-Dateizuordnung aktiviert")
+        return True
+    except Exception as e:
+        log.warning(f".dlc-Dateizuordnung fehlgeschlagen: {e}")
+        return False
+
+
+def _dlc_userchoice_progid():
+    """ProgID, den Windows fuer .dlc tatsaechlich verwendet (ueberstimmt Classes)."""
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_USERCHOICE_KEY, 0, winreg.KEY_READ)
+        try:
+            progid, _ = winreg.QueryValueEx(key, "ProgId")
+            return progid
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return None
+
+
+def remove_dlc_association():
+    cleared = False
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0,
+                             winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        try:
+            try:
+                value, _ = winreg.QueryValueEx(key, "")
+            except FileNotFoundError:
+                value = None
+            # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
+            if value == DLC_PROGID:
+                winreg.DeleteValue(key, "")
+                cleared = True
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        pass
+    ok = True
+    try:
+        subprocess.run(["reg", "delete", f"HKCU\\{DLC_PROGID_KEY}", "/f"],
+                       capture_output=True, timeout=10)
+    except Exception as e:
+        log.warning(f".dlc-ProgID entfernen fehlgeschlagen: {e}")
+        ok = False
+    registry_write("dlc_assoc", "0")
+    _notify_assoc_changed()
+    log.info(".dlc-Dateizuordnung entfernt" if cleared else ".dlc-Dateizuordnung war nicht gesetzt")
     return ok
 
 
@@ -729,6 +843,11 @@ class MainWindow:
             row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
 
+        self.dlc_assoc_var = tk.BooleanVar(value=is_dlc_association_enabled())
+        chk(main, ".dlc-Dateien mit ClickNLoad Bridge \u00f6ffnen", self.dlc_assoc_var,
+            self._on_toggle_dlc_assoc).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        row += 1
+
         toast_row = tk.Frame(main, bg=self.BG)
         toast_row.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
         self.toast_var = tk.BooleanVar(value=True)
@@ -761,6 +880,24 @@ class MainWindow:
         row += 1
 
         self._bridge_running = False
+
+    def _on_toggle_dlc_assoc(self):
+        if self.dlc_assoc_var.get():
+            if not setup_dlc_association():
+                self.dlc_assoc_var.set(False)
+                return
+            other = _dlc_userchoice_progid()
+            if other and other != DLC_PROGID:
+                from tkinter import messagebox
+                messagebox.showinfo(
+                    "Dateizuordnung",
+                    ".dlc ist in Windows bereits einer anderen App zugeordnet "
+                    f"({other}).\n\nDie Zuordnung zu ClickNLoad Bridge ist gesetzt, "
+                    "Windows verwendet aber weiterhin die andere App.\n\n"
+                    "Umstellung: Rechtsklick auf eine .dlc-Datei > \"\u00d6ffnen mit\" > "
+                    "\"Andere App\" > ClickNLoad Bridge.")
+        else:
+            remove_dlc_association()
 
     def _on_toggle_systray(self):
         registry_write("start_in_systray", "1" if self.systray_var.get() else "0")

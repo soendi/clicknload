@@ -31,6 +31,10 @@ INSTALL_DIRS = (INSTALL_DIR, LEGACY_INSTALL_DIR)
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE = APP_KEY
+# .dlc-Dateizuordnung pro Benutzer (HKCU\Software\Classes), ohne Adminrechte
+DLC_PROGID = "ClickNLoadBridge.dlc"
+DLC_EXT_KEY = r"Software\Classes\.dlc"
+DLC_PROGID_KEY = r"Software\Classes\ClickNLoadBridge.dlc"
 
 
 def find_installed_exe():
@@ -124,7 +128,8 @@ def handle_uninstall(from_gui=False):
             "3. Startmenü-Verknüpfung löschen\n"
             "4. Programmdateien löschen\n"
             "5. Konfiguration löschen\n"
-            "6. Registry-Eintrag entfernen"
+            "6. .dlc-Dateizuordnung entfernen\n"
+            "7. Registry-Eintrag entfernen"
         )
         if not result:
             return
@@ -148,6 +153,9 @@ def handle_uninstall(from_gui=False):
             log.info("Startmenü-Verknüpfung entfernt")
     except Exception:
         pass
+
+    # 1c. .dlc-Dateizuordnung entfernen (HKCU, pro Benutzer)
+    remove_dlc_association()
 
     # 2. Registry-Eintrag entfernen (HKCU = pro Benutzer, HKLM = alte Installationen)
     for root in ("HKCU", "HKLM"):
@@ -315,6 +323,215 @@ def is_autostart_enabled():
         return result.stdout.strip() in ("Ready", "Running", "Queued")
     except Exception:
         return False
+
+
+def remove_dlc_association():
+    """.dlc-Dateizuordnung (HKCU, pro Benutzer) entfernen - ohne Adminrechte."""
+    import winreg
+    cleared = False
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0,
+                             winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        try:
+            try:
+                value, _ = winreg.QueryValueEx(key, "")
+            except FileNotFoundError:
+                value = None
+            # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
+            if value == DLC_PROGID:
+                winreg.DeleteValue(key, "")
+                cleared = True
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        pass
+
+    subprocess.run(["reg", "delete", f"HKCU\\{DLC_PROGID_KEY}", "/f"],
+                   capture_output=True, timeout=10)
+    try:
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+    log.info(".dlc-Dateizuordnung entfernt" if cleared else ".dlc-Dateizuordnung war nicht gesetzt")
+    return True
+
+
+DLC_HTTP_TIMEOUT = 5
+
+
+def _bridge_port():
+    port = str(registry_read("cnl_port", "9666"))
+    return int(port) if port.isdigit() else 9666
+
+
+def _bridge_is_running():
+    """Prueft, ob die Bridge selbst auf dem Port antwortet (nicht JDownloader)."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{_bridge_port()}/health",
+                                    timeout=DLC_HTTP_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        return isinstance(data, dict) and data.get("status") == "ok"
+    except Exception:
+        return False
+
+
+def _send_dlc_to_bridge(dlc_content):
+    """Uebergibt den Container an die laufende Bridge (gleicher Weg wie der Watcher)."""
+    import urllib.request
+    request = urllib.request.Request(f"http://127.0.0.1:{_bridge_port()}/dlc",
+                                     data=dlc_content, method="POST")
+    # Grosszuegig: bei aktivem Autostart wartet die Bridge auf die neuen Pakete.
+    with urllib.request.urlopen(request, timeout=120) as resp:
+        return json.loads(resp.read().decode("utf-8", "ignore") or "{}")
+
+
+def _send_dlc_direct(dlc_content, cfg):
+    """Sendet die Datei ohne laufende Bridge direkt an MyJDownloader."""
+    from myjd import MyJDownloader, DlcAcceptedError
+    client = MyJDownloader(cfg["myjd_email"], cfg["myjd_password"], cfg["myjd_device_name"])
+    client.connect()
+    client.list_devices()
+    try:
+        _, packages = client.add_dlc(dlc_content,
+                                     autostart=cfg.get("autostart_downloads", True))
+        return packages, None
+    except DlcAcceptedError as e:
+        log.warning(f"Container angenommen, Nachbereitung fehlgeschlagen: {e}")
+        return [], ("Container wurde von JDownloader angenommen, die Paketabfrage schlug "
+                    "aber fehl. Bitte im Linkgrabber pruefen.")
+
+
+def _delete_processed_download(path):
+    """Loescht die .dlc nach erfolgreicher Uebergabe, wenn sie im Downloads-Ordner
+    liegt - wie der Downloads-Watcher, damit sie nicht doppelt gesendet wird."""
+    downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+    try:
+        if os.path.dirname(os.path.abspath(path)).lower() != os.path.abspath(downloads).lower():
+            return
+        os.remove(path)
+        log.info(f".dlc nach Uebergabe geloescht: {path}")
+    except OSError as e:
+        log.warning(f".dlc konnte nicht geloescht werden: {e}")
+
+
+def _dlc_message(title, text):
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
+    except Exception:
+        log.error(f"{title}: {text}")
+
+
+def _show_dlc_toast(packages, warning=None):
+    """Zeigt das Ergebnis als Toast - auch ohne laufende GUI (Doppelklick-Start)."""
+    if registry_read("show_toast", "1") != "1":
+        return
+    try:
+        import tkinter as tk
+        from gui import ToastManager
+    except Exception as e:
+        log.debug(f"Toast nicht verfuegbar: {e}")
+        return
+
+    if packages:
+        name = packages[0].get("name", "DLC-Paket")
+        if len(packages) > 1:
+            name = f"{name} (+{len(packages) - 1} weitere)"
+        line1 = name[:65]
+        line2 = f"{sum(p.get('link_count', 0) for p in packages)} Link(s) wurden uebermittelt"
+        line3 = ("Die Downloads starten automatisch."
+                 if registry_read("autostart_downloads", "1") == "1"
+                 else "Die Downloads wurden dem Linkgrabber hinzugefuegt.")
+    else:
+        line1 = "Container an MyJDownloader uebergeben"
+        line2 = warning or "Bitte im Linkgrabber pruefen"
+        line3 = ""
+
+    try:
+        duration = int(registry_read("toast_duration", "10"))
+    except (TypeError, ValueError):
+        duration = 10
+
+    try:
+        root = tk.Tk()
+        root.withdraw()
+    except Exception as e:
+        log.debug(f"Toast-Fenster nicht moeglich: {e}")
+        return
+    try:
+        ToastManager.show_toast(root, "ClickNLoad Bridge", line1, line2, line3,
+                                duration=duration, accent_color="#E6B002",
+                                bg_color="#193D43", fg_color="#DDF1F6")
+        root.after(int(duration * 1000) + 800, root.destroy)
+        root.mainloop()
+    except Exception as e:
+        log.debug(f"Toast-Fehler: {e}")
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+def handle_dlc_file(path):
+    """Verarbeitet eine per Doppelklick geoeffnete .dlc-Datei.
+
+    Laeuft die Bridge bereits, wird die Datei an deren /dlc-Endpunkt uebergeben
+    (gleicher Weg wie der Downloads-Watcher, inklusive Toast). Sonst wird sie
+    direkt an MyJDownloader geschickt.
+    """
+    path = (path or "").strip().strip('"')
+    if not path:
+        _dlc_message("ClickNLoad Bridge", "Es wurde keine .dlc-Datei uebergeben.")
+        return
+
+    if not os.path.isfile(path):
+        _dlc_message("ClickNLoad Bridge",
+                     f"Die Datei wurde nicht gefunden:\n\n{path}\n\n"
+                     "Moeglicherweise hat der Downloads-Watcher sie bereits verarbeitet.")
+        return
+
+    try:
+        with open(path, "rb") as fh:
+            dlc_content = fh.read()
+    except OSError as e:
+        _dlc_message("ClickNLoad Bridge", f"Die Datei konnte nicht gelesen werden:\n\n{e}")
+        return
+
+    log.info(f".dlc per Doppelklick: {path} ({len(dlc_content)} Bytes)")
+
+    if _bridge_is_running():
+        try:
+            _send_dlc_to_bridge(dlc_content)
+        except Exception as e:
+            # Kein zweiter Sendeversuch: der Container kann trotz Fehlermeldung
+            # schon angenommen sein, ein erneuter Upload erzeugt Duplikate.
+            log.warning(f"Uebergabe an laufende Bridge fehlgeschlagen: {e}")
+            _dlc_message("ClickNLoad Bridge",
+                         "Die .dlc konnte nicht an die laufende Bridge uebergeben werden:\n\n"
+                         f"{e}\n\nBitte im Linkgrabber pruefen, bevor du es erneut versuchst.")
+            return
+        _delete_processed_download(path)
+        return
+
+    cfg = load_config()
+    if not (cfg["myjd_email"] and cfg["myjd_password"] and cfg["myjd_device_name"]):
+        _dlc_message("ClickNLoad Bridge",
+                     "ClickNLoad Bridge ist noch nicht eingerichtet.\n\n"
+                     "Bitte starte das Programm und trage E-Mail, Passwort und Geraet ein.")
+        return
+
+    try:
+        packages, warning = _send_dlc_direct(dlc_content, cfg)
+    except Exception as e:
+        _dlc_message("Uebertragung fehlgeschlagen",
+                     f"Die .dlc konnte nicht an MyJDownloader uebergeben werden:\n\n{e}")
+        return
+
+    _delete_processed_download(path)
+    _show_dlc_toast(packages, warning)
 
 
 def setup_startup_shortcut():
@@ -687,6 +904,12 @@ def is_admin():
         return False
 
 def main():
+    # Doppelklick auf eine .dlc zuerst behandeln: der taskkill unten wuerde sonst
+    # die laufende Bridge beenden, bevor die Datei uebergeben ist.
+    if len(sys.argv) > 1 and sys.argv[1].lower() == "/dlc":
+        handle_dlc_file(sys.argv[2] if len(sys.argv) > 2 else "")
+        return
+
     subprocess.run(["taskkill", "/f", "/fi", f"PID ne {os.getpid()}", "/im", "ClickNLoadBridge.exe"],
                    capture_output=True, timeout=10)
 
