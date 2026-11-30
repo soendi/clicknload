@@ -362,7 +362,7 @@ def setup_logging():
     )
 
 def start_bridge_components(cfg):
-    global config, myjd
+    global config, myjd, _port80_server
     setup_logging()
     config = cfg
     from myjd import MyJDownloader
@@ -385,52 +385,80 @@ def start_bridge_components(cfg):
     host = cfg.get("listen_host", "127.0.0.1")
     port = cfg.get("cnl_port", 9666)
 
-    server = ThreadedHTTPServer((host, port), CNLHandler)
-    _servers.append(server)
-    log.info(f"HTTP-Server auf {host}:{port}")
-
-    global _port80_server
     try:
-        _port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
-        threading.Thread(target=_port80_server.serve_forever, daemon=True,
-                         name="port80-listener").start()
-        log.info("Zusaetzlicher Listener auf 127.0.0.1:80")
+        server = ThreadedHTTPServer((host, port), CNLHandler)
+        _servers.append(server)
+        log.info(f"HTTP-Server auf {host}:{port}")
+
+        try:
+            _port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
+            threading.Thread(target=_port80_server.serve_forever, daemon=True,
+                             name="port80-listener").start()
+            log.info("Zusaetzlicher Listener auf 127.0.0.1:80")
+        except Exception as e:
+            _port80_server = None
+            log.debug(f"Port 80 nicht verfuegbar: {e}")
+
+        # Starte Container-Ordner-Watcher (Downloads-Verzeichnis)
+        start_container_watcher()
+
+        return server
+    except Exception:
+        # Ein fehlgeschlagener Start darf keine halb gestartete Bridge hinterlassen.
+        log.error("Bridge-Start fehlgeschlagen – bereits gestartete Komponenten "
+                  "werden wieder abgebaut", exc_info=True)
+        try:
+            stop_bridge_components()
+        except Exception as e:
+            log.warning(f"Abbau nach fehlgeschlagenem Start fehlgeschlagen: {e}")
+        raise
+
+
+def _shutdown_server(server, timeout=5.0):
+    """Beendet einen HTTP-Server, ohne den Aufrufer blockieren zu koennen.
+
+    shutdown() wartet, bis serve_forever() beendet ist. Wurde serve_forever()
+    nie gestartet (Start scheiterte vorher), blockiert es endlos - deshalb wird
+    hier nur bei laufendem Server heruntergefahren und zusaetzlich mit Timeout.
+    Der Socket wird danach in jedem Fall mit server_close() freigegeben.
+    """
+    stopped = False
+    if getattr(server, "serving", False):
+        finished = threading.Event()
+
+        def _do_shutdown():
+            try:
+                server.shutdown()
+            except Exception as e:
+                log.warning(f"HTTP-Server shutdown fehlgeschlagen: {e}")
+            finally:
+                finished.set()
+
+        threading.Thread(target=_do_shutdown, daemon=True,
+                         name="server-shutdown").start()
+        if finished.wait(timeout):
+            stopped = True
+        else:
+            log.warning("HTTP-Server reagiert nicht auf shutdown – "
+                        "schliesse Socket direkt")
+    try:
+        server.server_close()
     except Exception as e:
-        _port80_server = None
-        log.debug(f"Port 80 nicht verfuegbar: {e}")
-
-    # Starte Container-Ordner-Watcher (Downloads-Verzeichnis)
-    start_container_watcher()
-
-    return server
+        log.debug(f"server_close fehlgeschlagen: {e}")
+    return stopped
 
 
 def stop_bridge_components():
-    """Beendet HTTP-Server (inkl. Port 80) und Container-Watcher.
-
-    shutdown() wird bewusst aus einem anderen Thread als serve_forever()
-    aufgerufen (GUI-Thread), danach wird der Socket mit server_close() frei.
-    """
+    """Beendet HTTP-Server (inkl. Port 80) und Container-Watcher."""
     global _port80_server
     stopped = 0
     for server in list(_servers):
-        try:
-            server.shutdown()
+        if _shutdown_server(server):
             stopped += 1
-        except Exception as e:
-            log.warning(f"HTTP-Server beenden fehlgeschlagen: {e}")
-        try:
-            server.server_close()
-        except Exception:
-            pass
     _servers.clear()
 
     if _port80_server is not None:
-        try:
-            _port80_server.shutdown()
-            _port80_server.server_close()
-        except Exception as e:
-            log.debug(f"Port-80-Listener beenden fehlgeschlagen: {e}")
+        _shutdown_server(_port80_server)
         _port80_server = None
 
     stop_container_watcher()
@@ -439,6 +467,16 @@ def stop_bridge_components():
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+    # True, solange serve_forever() laeuft. Ist es nie gestartet worden,
+    # blockiert shutdown() - siehe _shutdown_server().
+    serving = False
+
+    def serve_forever(self, poll_interval=0.5):
+        self.serving = True
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            self.serving = False
 
 CNL2_PAGE = b"""<!DOCTYPE html>
 <html><head><title>ClickNLoad</title></head>

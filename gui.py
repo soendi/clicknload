@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.9"
+CURRENT_VERSION = "2.2.3.0"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -504,6 +504,10 @@ class MainWindow:
         self.myjd = None
         self._tray_pystray = None
         self._bridge_running = False
+        # Zaehler, damit ein waehrend des Starts gestoppter Start nicht
+        # nachtraeglich doch noch als "Aktiv" gilt.
+        self._bridge_generation = 0
+        self._start_thread = None
 
         self._build_menu()
         self._build_ui()
@@ -1128,9 +1132,15 @@ class MainWindow:
     def _start_bridge(self):
         if self._bridge_running:
             return
+        if self._start_thread is not None and self._start_thread.is_alive():
+            # Noch laufender (ggf. schon gestoppter) Startvorgang: nicht parallel starten.
+            log.info("Vorheriger Startvorgang laeuft noch - Start abgelehnt")
+            return
         cfg = self._save_config()
         from main import start_bridge_components, set_gui_window
         self._bridge_running = True
+        self._bridge_generation += 1
+        generation = self._bridge_generation
         self.bridge_toggle_btn.configure(text="Bridge stoppen")
         self._set_status("Starte...", "orange")
         
@@ -1140,6 +1150,12 @@ class MainWindow:
         def run():
             try:
                 server = start_bridge_components(cfg)
+                if generation != self._bridge_generation:
+                    # Waehrend des Starts wurde gestoppt: sofort wieder abbauen.
+                    from main import stop_bridge_components
+                    log.info("Start waehrend des Startvorgangs gestoppt - baue ab")
+                    stop_bridge_components()
+                    return
                 self.root.after(0, lambda: self._set_status("Aktiv", "green"))
                 log.info("Server thread gestartet, serve_forever läuft")
                 server.serve_forever()
@@ -1153,11 +1169,14 @@ class MainWindow:
             finally:
                 log.info("Server-Thread beendet")
         self.bridge_thread = threading.Thread(target=run, daemon=True, name="bridge")
+        self._start_thread = self.bridge_thread
         self.bridge_thread.start()
 
     def _stop_bridge(self):
         from main import stop_bridge_components
 
+        # Laufenden Startvorgang entwerten, damit er nicht nachtraeglich startet.
+        self._bridge_generation += 1
         self.bridge_toggle_btn.configure(state="disabled")
         self._set_status("Stoppe...", "orange")
 
