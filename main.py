@@ -124,6 +124,9 @@ def check_package_and_notify(package_name, link_count, autostart_enabled=True):
 # Container-Dateien, die der Downloads-Watcher automatisch verarbeitet
 CONTAINER_EXTS = {f".{container_type}": container_type for container_type in CONTAINER_TYPES}
 
+# Poll-Intervall des Container-Watchers in Sekunden (Tests verkürzen es).
+WATCH_INTERVAL = 5
+
 # Wartezeit bis zum erneuten Versuch einer fehlgeschlagenen .dlc (verdoppelt sich je Fehlversuch)
 DLC_RETRY_DELAY = 5 * 60
 DLC_RETRY_MAX_DELAY = 60 * 60
@@ -286,7 +289,7 @@ def start_container_watcher(download_folder=None):
     def _watch():
         while not stop_event.is_set():
             try:
-                if stop_event.wait(5):
+                if stop_event.wait(WATCH_INTERVAL):
                     break
                 # Einträge für inzwischen verschwundene Dateien verwerfen
                 for path in {*pending, *retries}:

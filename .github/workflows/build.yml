@@ -33,6 +33,11 @@ jobs:
         # ohne Env-Bereinigung mehr unterwegs ist.
         run: pip install -r requirements.txt "pyinstaller==6.22.0"
 
+      - name: Tests
+        run: |
+          python -m pip install pytest
+          python -m pytest -q
+
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name "ClickNLoadBridge" --version-file version_info.txt --icon icon.ico --hidden-import myjd --hidden-import main --hidden-import gui --hidden-import pythoncom --hidden-import win32com.client --hidden-import win32com --hidden-import customtkinter --collect-all pywin32 --collect-all customtkinter run.py --distpath dist
 

@@ -12,3 +12,6 @@ cookies.txt
 arrow.png
 icon_red.ico
 make_icon.py
+
+.venv/
+.pytest_cache/
