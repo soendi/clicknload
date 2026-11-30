@@ -20,8 +20,23 @@ except Exception:
 APP_NAME = "ClickNLoad Bridge"
 APP_KEY = "ClickNLoadBridge"
 PUBLISHER = "Lukas Sonderegger"
-INSTALL_DIR = r"C:\Program Files\ClickNLoad Bridge"
+# Installation pro Benutzer (ohne Adminrechte) - passend zu PrivilegesRequired=lowest
+# im Installer. Der alte Pfad in Program Files bleibt als Fallback bekannt, damit
+# bestehende Installationen weiter gefunden und deinstalliert werden.
+INSTALL_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Programs", "ClickNLoad Bridge"
+)
+LEGACY_INSTALL_DIR = r"C:\Program Files\ClickNLoad Bridge"
+INSTALL_DIRS = (INSTALL_DIR, LEGACY_INSTALL_DIR)
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"
+
+
+def find_installed_exe():
+    for directory in INSTALL_DIRS:
+        exe = os.path.join(directory, "ClickNLoadBridge.exe")
+        if os.path.exists(exe):
+            return exe
+    return None
 
 if getattr(sys, 'frozen', False):
     EXE_PATH = sys.executable
@@ -90,10 +105,7 @@ def load_config():
 
 
 def is_installed():
-    if not os.path.exists(INSTALL_DIR):
-        return False
-    exe_in_inst = os.path.join(INSTALL_DIR, "ClickNLoadBridge.exe")
-    return os.path.exists(exe_in_inst)
+    return find_installed_exe() is not None
 
 
 def handle_uninstall(from_gui=False):
@@ -134,8 +146,10 @@ def handle_uninstall(from_gui=False):
     except Exception:
         pass
 
-    # 2. Registry-Eintrag entfernen
-    subprocess.run(["reg", "delete", f"HKLM\\{UNINSTALL_KEY}", "/f"], capture_output=True, timeout=10)
+    # 2. Registry-Eintrag entfernen (HKCU = pro Benutzer, HKLM = alte Installationen)
+    for root in ("HKCU", "HKLM"):
+        subprocess.run(["reg", "delete", f"{root}\\{UNINSTALL_KEY}", "/f"],
+                       capture_output=True, timeout=10)
     log.info("Registry-Eintrag entfernt")
 
     # 3. Config-Ordner löschen
@@ -147,13 +161,17 @@ def handle_uninstall(from_gui=False):
     registry_delete_all()
     log.info("Registry-Einträge gelöscht")
 
-    # 4. Program Files per PowerShell im Hintergrund löschen
+    # 4. Installationsordner per PowerShell im Hintergrund löschen
     #    (muss ausgelagert werden, da wir die eigene EXE nicht selbst löschen können)
+    ps_remove = "; ".join(
+        f"Remove-Item -LiteralPath '{directory}' -Recurse -Force -ErrorAction SilentlyContinue"
+        for directory in INSTALL_DIRS
+    )
     ps_code = (
         f"Start-Sleep 2; "
         f"taskkill /f /im ClickNLoadBridge.exe 2>$null; "
         f"Start-Sleep 1; "
-        f"Remove-Item -LiteralPath '{INSTALL_DIR}' -Recurse -Force -ErrorAction SilentlyContinue"
+        f"{ps_remove}"
     )
     subprocess.Popen([
         "powershell", "-NoProfile", "-WindowStyle", "Hidden",
@@ -189,7 +207,7 @@ def install():
 
     try:
         import winreg, json
-        key = winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY)
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
         # Aktuelle Version aus version.json lesen
         try:
             with open(os.path.join(EXE_DIR, "version.json"), "r") as vf:
@@ -213,8 +231,7 @@ def install():
 
 
 def setup_autostart():
-    installed_exe = os.path.join(INSTALL_DIR, "ClickNLoadBridge.exe")
-    target = installed_exe if is_installed() else EXE_PATH
+    target = find_installed_exe() or EXE_PATH
     task_name = APP_NAME
     import getpass
     username = getpass.getuser()
@@ -266,8 +283,7 @@ def is_autostart_enabled():
 
 
 def setup_startup_shortcut():
-    installed_exe = os.path.join(INSTALL_DIR, "ClickNLoadBridge.exe")
-    target = installed_exe if os.path.exists(installed_exe) else EXE_PATH
+    target = find_installed_exe() or EXE_PATH
     script = (
         f"$ws = New-Object -ComObject WScript.Shell; "
         f"$s = $ws.CreateShortcut('{STARTUP_LNK}'); "
@@ -351,7 +367,7 @@ def show_setup_wizard(prefill=None):
 
     install_var = tk.BooleanVar(value=True)
     ttk.Checkbutton(
-        frame, text=f"In Program Files installieren ({INSTALL_DIR})",
+        frame, text=f"Installieren nach {INSTALL_DIR}",
         variable=install_var
     ).grid(row=5, column=0, columnspan=6, sticky="w", pady=(8, 0))
 
@@ -616,10 +632,10 @@ def show_setup_wizard(prefill=None):
 def start_bridge(root=None):
     if root:
         root.destroy()
-    installed_exe = os.path.join(INSTALL_DIR, "ClickNLoadBridge.exe")
-    if os.path.exists(installed_exe) and EXE_PATH != installed_exe:
+    installed_exe = find_installed_exe()
+    if installed_exe and EXE_PATH != installed_exe:
         log.info(f"Starte installierte Version: {installed_exe}")
-        subprocess.Popen([installed_exe, "/start"], cwd=INSTALL_DIR,
+        subprocess.Popen([installed_exe, "/start"], cwd=os.path.dirname(installed_exe),
                          env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
         return
     log.info("Starte Bridge ...")

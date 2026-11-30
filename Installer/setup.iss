@@ -1,5 +1,5 @@
 #define MyAppName "ClickNLoad Bridge"
-#define MyAppVersion "2.2.2.2"
+#define MyAppVersion "2.2.2.3"
 #define MyAppPublisher "Lukas Sonderegger"
 #define MyAppURL "https://github.com/soendi/clicknload"
 #define MyAppExeName "ClickNLoadBridge.exe"
@@ -52,7 +52,9 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: ""; Flags:
 
 [Registry]
 ; Uninstall-Eintrag (wird bei Deinstallation automatisch entfernt)
-Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"; Flags: uninsdeletekey
+; Bewusst HKCU: Setup laeuft ohne Adminrechte (PrivilegesRequired=lowest),
+; HKLM waere nicht beschreibbar ("Zugriff verweigert", RegCreateKeyEx code 5).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"; Flags: uninsdeletekey
 ; App-Einstellungen in HKCU (wird bei Deinstallation entfernt, bei Update beibehalten)
 Root: HKCU; Subkey: "Software\ClickNLoadBridge"; Flags: uninsdeletekey
 
