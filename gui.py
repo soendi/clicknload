@@ -225,7 +225,28 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.3.1"
+CURRENT_VERSION = "2.2.3.2"
+
+
+def _version_tuple(value):
+    """Version in vier Zahlen umwandeln - für den Update-Vergleich.
+
+    Ein reiner Stringvergleich würde 2.2.2.10 als älter als 2.2.2.9 werten.
+    """
+    parts = []
+    for chunk in str(value).strip().lstrip("vV").split("."):
+        digits = ""
+        for char in chunk:
+            if char.isdigit():
+                digits += char
+            else:
+                break
+        parts.append(int(digits) if digits else 0)
+        if len(parts) == 4:
+            break
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -1364,7 +1385,7 @@ class MainWindow:
                 if not tag.startswith("v"):
                     continue
                 remote = tag[1:]
-                if remote > CURRENT_VERSION:
+                if _version_tuple(remote) > _version_tuple(CURRENT_VERSION):
                     exe_asset = None
                     for asset in rel.get("assets", []):
                         if asset["name"].endswith(".exe"):
