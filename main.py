@@ -404,6 +404,41 @@ def setup_logging():
         ]
     )
 
+class BridgeStartError(Exception):
+    """Startfehler mit kurzer Meldung für die Statuszeile und Details für den Dialog."""
+
+    def __init__(self, message, details=""):
+        super().__init__(message)
+        self.details = details
+
+
+def _port_busy_error(port, error):
+    """Verständliche Meldung samt Lösung, wenn der Port schon belegt ist."""
+    if port == 9666:
+        message = "Port 9666 belegt – dort läuft wahrscheinlich JDownloader"
+        details = (
+            "Auf Port 9666 nimmt bereits ein Click'n'Load-Server Links entgegen – "
+            "in der Regel der von JDownloader.\n\n"
+            "Lösung:\n"
+            "• JDownloader beenden und die Bridge erneut starten.\n"
+            "• Oder in JDownloader Click'n'Load ausschalten:\n"
+            "  Einstellungen → Erweiterungen → Click'n'Load (Häkchen entfernen),\n"
+            "  danach die Bridge erneut starten.\n"
+            "• Alternativ in den Einstellungen der Bridge einen anderen Port eintragen.\n\n"
+            "Die Bridge braucht diesen Port, damit Links aus dem Browser ankommen.\n\n"
+            f"Technisch: {error}"
+        )
+    else:
+        message = f"Port {port} ist bereits belegt"
+        details = (
+            f"Ein anderes Programm nutzt bereits Port {port}.\n\n"
+            "Lösung: das Programm beenden oder in den Einstellungen der Bridge "
+            "einen freien Port eintragen.\n\n"
+            f"Technisch: {error}"
+        )
+    return BridgeStartError(message, details)
+
+
 def start_bridge_components(cfg):
     global config, myjd, _port80_server
     setup_logging()
@@ -429,7 +464,11 @@ def start_bridge_components(cfg):
     port = cfg.get("cnl_port", 9666)
 
     try:
-        server = ThreadedHTTPServer((host, port), CNLHandler)
+        try:
+            server = ThreadedHTTPServer((host, port), CNLHandler)
+        except OSError as e:
+            log.error(f"Port {host}:{port} nicht verfuegbar: {e}")
+            raise _port_busy_error(port, e) from e
         _servers.append(server)
         log.info(f"HTTP-Server auf {host}:{port}")
 

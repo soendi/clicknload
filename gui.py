@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.3.3"
+CURRENT_VERSION = "2.2.3.4"
 
 
 def _version_tuple(value):
@@ -1212,7 +1212,12 @@ class MainWindow:
             except Exception as e:
                 log.error(f"Bridge-Fehler in Server-Thread: {e}", exc_info=True)
                 err = str(e)
+                details = getattr(e, "details", "")
                 self.root.after(0, lambda e=err: self._set_status(f"Fehler: {e}", "red"))
+                if details:
+                    # Ausfuehrliche Erklaerung samt Loesung statt nur Statuszeile
+                    self.root.after(0, lambda d=details: self._show_info(
+                        "Bridge konnte nicht starten", d))
                 # Status "Fehler: ..." nicht mit "Gestoppt" ueberschreiben
                 self.root.after(0, lambda: self._on_bridge_stopped(reset_status=False))
             finally:
