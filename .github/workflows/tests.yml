@@ -1,0 +1,28 @@
+name: Tests
+
+# Eigener, buildfreier Workflow: laeuft bei jedem Push und Pull Request und
+# liefert das Testergebnis in wenigen Minuten, unabhaengig vom Release-Build.
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        # Nur was die getesteten Module brauchen; GUI/Build-Abhaengigkeiten
+        # (customtkinter, pystray, Pillow, PyInstaller) werden hier nicht gebraucht.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest myjdapi
+
+      - name: Run tests
+        run: python -m pytest -q
