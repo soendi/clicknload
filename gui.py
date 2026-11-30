@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.3.2"
+CURRENT_VERSION = "2.2.3.3"
 
 
 def _version_tuple(value):
@@ -247,6 +247,14 @@ def _version_tuple(value):
     while len(parts) < 4:
         parts.append(0)
     return tuple(parts)
+
+
+def _shorten_path(path, limit=58):
+    """Langen Pfad einzeilig halten: in der Mitte kürzen, Laufwerk und Ende bleiben."""
+    if len(path) <= limit:
+        return path
+    head = path[:12]
+    return head + "\u2026" + path[-(limit - len(head) - 1):]
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -886,9 +894,8 @@ class MainWindow:
         row += 1
 
         self.downloads_label = tk.Label(main, text="", bg=self.BG, fg=self.FG_DIM,
-                                        font=("Segoe UI", 9), anchor="w",
-                                        justify="left", wraplength=520)
-        self.downloads_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+                                        font=("Segoe UI", 9), anchor="w")
+        self.downloads_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=(0, 2))
         self._update_downloads_label()
         row += 1
 
@@ -938,9 +945,11 @@ class MainWindow:
         except Exception as e:
             log.debug(f"Downloads-Ordner nicht ermittelbar: {e}")
             folder = ""
-        self.downloads_label.configure(
-            text=(f"Downloads-Ordner (wird automatisch \u00fcberwacht): {folder}"
-                  if folder else "Downloads-Ordner: unbekannt"))
+        if folder:
+            text = "Downloads-Ordner: " + _shorten_path(folder)
+        else:
+            text = "Downloads-Ordner: unbekannt"
+        self.downloads_label.configure(text=text)
 
     def _on_toggle_dlc_assoc(self):
         if self.dlc_assoc_var.get():
