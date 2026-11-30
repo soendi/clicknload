@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.3.9"
+CURRENT_VERSION = "2.2.3.10"
 
 
 def _version_tuple(value):
