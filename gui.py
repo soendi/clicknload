@@ -255,6 +255,33 @@ def _shorten_path(path, limit=58):
         return path
     head = path[:12]
     return head + "\u2026" + path[-(limit - len(head) - 1):]
+
+
+ABOUT_SECTIONS = (
+    ("Was das Programm macht", (
+        "ClickNLoad Bridge ist die Br\u00fccke zwischen Browser und JDownloader. "
+        "Webseiten und Container-Dateien erwarten einen lokalen Click'n'Load-Server; "
+        "die Bridge nimmt deren Links an, entschl\u00fcsselt sie und \u00fcbergibt sie \u00fcber "
+        "MyJDownloader an JDownloader. Sie lauscht dabei nur auf 127.0.0.1:9666 "
+        "(Port einstellbar); JDownloader selbst muss daf\u00fcr keinen Port \u00f6ffnen.",
+    )),
+    ("Das kann es", (
+        "- Click'n'Load: nimmt Anfragen an /cnl2, /addurl und /flash/addcrypted2 "
+        "entgegen und entschl\u00fcsselt auch AES-verschl\u00fcsselte \u00dcbergaben (etwa von "
+        "filecrypt) samt Passw\u00f6rtern.",
+        "- Container: .dlc, .ccf und .rsdf \u00f6ffnen per Doppelklick, aus dem "
+        "Downloads-Ordner (Watcher) oder durch \u00dcbergeben an das Programm.",
+        "- Linkgrabber: Links landen als Paket im Linkgrabber von JDownloader und "
+        "starten auf Wunsch sofort; Passw\u00f6rter werden mitgegeben.",
+        "- R\u00fcckmeldung: Toast mit Paketname und Linkzahl (Dauer einstellbar) und "
+        "Hinweis, wenn Links offline sind.",
+        "- Hintergrund: Systray-Betrieb, Start mit Windows, wahlweise sichtbare "
+        "Konsole; Ger\u00e4tewechsel und Update-Suche im Tray-Men\u00fc.",
+        "- Updates: pr\u00fcft die GitHub-Releases, l\u00e4dt den neuen Installer und "
+        "startet die Installation.",
+        "- Diagnose: /health und /jdcheck.js melden, ob die Bridge l\u00e4uft.",
+    )),
+)
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -1077,10 +1104,91 @@ class MainWindow:
             log.warning(f"Tray-Menue Aktualisierung fehlgeschlagen: {e}")
 
     def _show_about(self):
-        self._show_info("\u00dcber ClickNLoad Bridge",
-                        f"ClickNLoad Bridge v{CURRENT_VERSION}\n\n"
-                        "Leitet CNL2/DLC-Links an MyJDownloader weiter.\n\n"
-                        "\u00a9 Lukas Sonderegger")
+        """Ueber-Fenster: Aufgabe, Funktionsumfang und Version."""
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.title("\u00dcber ClickNLoad Bridge")
+        win.configure(bg=self.BG)
+        win.resizable(False, True)
+        win.attributes("-topmost", True)
+        try:
+            base = os.path.dirname(sys.argv[0]) if getattr(sys, "frozen", False) else os.path.dirname(__file__)
+            ico = os.path.join(base, "icon.ico")
+            if os.path.exists(ico):
+                win.iconbitmap(ico)
+        except Exception:
+            pass
+
+        header = tk.Frame(win, bg=self.BG2, padx=18, pady=12)
+        header.pack(fill="x")
+        tk.Label(header, text="ClickNLoad Bridge", bg=self.BG2, fg=self.ACCENT,
+                 font=("Segoe UI", 15, "bold"), anchor="w").pack(fill="x")
+        tk.Label(header,
+                 text=f"\u00dcbergabe an MyJDownloader \u00b7 Version {CURRENT_VERSION}",
+                 bg=self.BG2, fg=self.FG_DIM, font=("Segoe UI", 9),
+                 anchor="w").pack(fill="x", pady=(2, 0))
+
+        body_frame = tk.Frame(win, bg=self.BG)
+        body_frame.pack(fill="both", expand=True)
+        body = tk.Text(body_frame, bg=self.BG, fg=self.FG,
+                       font=("Segoe UI", 10), wrap="word", relief="flat", bd=0,
+                       padx=18, pady=4, width=1, height=10,
+                       highlightthickness=0, cursor="arrow", insertwidth=0,
+                       spacing1=1, spacing3=4,
+                       selectbackground=self.BG4, selectforeground=self.FG)
+        scroll = ttk.Scrollbar(body_frame, command=body.yview)
+        body.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        body.pack(side="left", fill="both", expand=True)
+
+        body.tag_configure("head", foreground=self.ACCENT,
+                           font=("Segoe UI", 10, "bold"), spacing1=12, spacing3=2)
+        body.tag_configure("para", spacing3=4)
+        body.tag_configure("bullet", lmargin1=2, lmargin2=18, spacing3=3)
+        body.tag_configure("dim", foreground=self.FG_DIM, spacing1=8)
+
+        for heading, paragraphs in ABOUT_SECTIONS:
+            body.insert("end", heading + "\n", "head")
+            for paragraph in paragraphs:
+                if paragraph.startswith("- "):
+                    body.insert("end", "\u2022  " + paragraph[2:] + "\n", "bullet")
+                else:
+                    body.insert("end", paragraph + "\n", "para")
+        body.insert("end", "\u00a9 Lukas Sonderegger", "dim")
+        body.configure(state="disabled")
+        body.bind("<MouseWheel>",
+                  lambda e: body.yview_scroll(int(-e.delta / 120), "units"))
+
+        footer = tk.Frame(win, bg=self.BG, padx=18, pady=12)
+        footer.pack(fill="x")
+        close_btn = tk.Button(footer, text="Schlie\u00dfen", command=win.destroy,
+                              bg=self.ACCENT, fg=self.BG,
+                              activebackground=self.BG4, activeforeground=self.FG,
+                              font=("Segoe UI", 10, "bold"), relief="flat", bd=0,
+                              padx=18, pady=6, cursor="hand2")
+        close_btn.pack(side="right")
+
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+
+        w, h = 560, 540
+        if self.root.winfo_viewable():
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+        else:
+            x = (win.winfo_screenwidth() - w) // 2
+            y = (win.winfo_screenheight() - h) // 2
+        win.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+
+        win.deiconify()
+        win.lift()
+        win.focus_force()
+        close_btn.focus_set()
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        self.root.wait_window(win)
 
     def _load_config(self):
         try:
