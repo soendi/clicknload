@@ -181,9 +181,38 @@ def _dlc_file_is_stable(full, pending):
     pending.pop(full, None)
     return True
 
+# Laufende Watcher-/Server-Threads, damit "Bridge stoppen" sie wirklich beendet.
+_watcher_stop = None
+_watcher_thread = None
+_servers = []
+_port80_server = None
+
+
+def stop_container_watcher():
+    """Haelt den Container-Watcher an (laufender Upload darf noch fertig werden)."""
+    stop_event = _watcher_stop
+    if stop_event is not None:
+        stop_event.set()
+    thread = _watcher_thread
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=3)
+    log.info("Container-Watcher angehalten")
+    return True
+
+
 def start_container_watcher(download_folder=None):
     """Überwacht einen Ordner auf neue Container-Dateien (.dlc/.ccf/.rsdf)."""
-    global myjd, config
+    global myjd, config, _watcher_stop, _watcher_thread
+
+    if _watcher_thread is not None and _watcher_thread.is_alive():
+        # Nach einem Stopp laeuft evtl. noch ein Upload im alten Thread aus.
+        # Kurz warten, damit nach dem Neustart nicht zwei Watcher parallel laufen.
+        log.info("Vorheriger Container-Watcher laeuft noch aus – warte auf Ende")
+        _watcher_thread.join(timeout=60)
+        if _watcher_thread.is_alive():
+            log.warning("Vorheriger Container-Watcher laeuft weiter – starte trotzdem neu")
+    _watcher_stop = threading.Event()
+    stop_event = _watcher_stop
     
     if download_folder is None:
         download_folder = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -212,9 +241,10 @@ def start_container_watcher(download_folder=None):
     log.info(f"Beobachtete Endungen: {', '.join(sorted(CONTAINER_EXTS))}")
     
     def _watch():
-        while True:
+        while not stop_event.is_set():
             try:
-                time.sleep(5)
+                if stop_event.wait(5):
+                    break
                 # Einträge für inzwischen verschwundene Dateien verwerfen
                 for path in {*pending, *retries}:
                     if not os.path.exists(path):
@@ -279,10 +309,11 @@ def start_container_watcher(download_folder=None):
             
             except Exception as e:
                 log.error(f"Container-Watcher-Fehler: {e}")
-                time.sleep(10)
-    
-    t = threading.Thread(target=_watch, daemon=True)
-    t.start()
+                stop_event.wait(10)
+        log.info("Container-Watcher beendet")
+
+    _watcher_thread = threading.Thread(target=_watch, daemon=True, name="container-watcher")
+    _watcher_thread.start()
 
 GREEN_TRAY_ICON = None
 
@@ -355,20 +386,56 @@ def start_bridge_components(cfg):
     port = cfg.get("cnl_port", 9666)
 
     server = ThreadedHTTPServer((host, port), CNLHandler)
+    _servers.append(server)
     log.info(f"HTTP-Server auf {host}:{port}")
 
-    port80_server = None
+    global _port80_server
     try:
-        port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
-        threading.Thread(target=port80_server.serve_forever, daemon=True).start()
+        _port80_server = ThreadedHTTPServer(("127.0.0.1", 80), CNLHandler)
+        threading.Thread(target=_port80_server.serve_forever, daemon=True,
+                         name="port80-listener").start()
         log.info("Zusaetzlicher Listener auf 127.0.0.1:80")
     except Exception as e:
+        _port80_server = None
         log.debug(f"Port 80 nicht verfuegbar: {e}")
 
     # Starte Container-Ordner-Watcher (Downloads-Verzeichnis)
     start_container_watcher()
 
     return server
+
+
+def stop_bridge_components():
+    """Beendet HTTP-Server (inkl. Port 80) und Container-Watcher.
+
+    shutdown() wird bewusst aus einem anderen Thread als serve_forever()
+    aufgerufen (GUI-Thread), danach wird der Socket mit server_close() frei.
+    """
+    global _port80_server
+    stopped = 0
+    for server in list(_servers):
+        try:
+            server.shutdown()
+            stopped += 1
+        except Exception as e:
+            log.warning(f"HTTP-Server beenden fehlgeschlagen: {e}")
+        try:
+            server.server_close()
+        except Exception:
+            pass
+    _servers.clear()
+
+    if _port80_server is not None:
+        try:
+            _port80_server.shutdown()
+            _port80_server.server_close()
+        except Exception as e:
+            log.debug(f"Port-80-Listener beenden fehlgeschlagen: {e}")
+        _port80_server = None
+
+    stop_container_watcher()
+    log.info(f"Bridge gestoppt ({stopped} HTTP-Server)")
+    return stopped > 0
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True

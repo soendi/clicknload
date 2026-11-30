@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.8"
+CURRENT_VERSION = "2.2.2.9"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -1126,6 +1126,8 @@ class MainWindow:
             self._start_bridge()
 
     def _start_bridge(self):
+        if self._bridge_running:
+            return
         cfg = self._save_config()
         from main import start_bridge_components, set_gui_window
         self._bridge_running = True
@@ -1146,15 +1148,33 @@ class MainWindow:
                 log.error(f"Bridge-Fehler in Server-Thread: {e}", exc_info=True)
                 err = str(e)
                 self.root.after(0, lambda e=err: self._set_status(f"Fehler: {e}", "red"))
+                # Status "Fehler: ..." nicht mit "Gestoppt" ueberschreiben
+                self.root.after(0, lambda: self._on_bridge_stopped(reset_status=False))
             finally:
                 log.info("Server-Thread beendet")
-        self.bridge_thread = threading.Thread(target=run, daemon=True)
+        self.bridge_thread = threading.Thread(target=run, daemon=True, name="bridge")
         self.bridge_thread.start()
 
     def _stop_bridge(self):
+        from main import stop_bridge_components
+
+        self.bridge_toggle_btn.configure(state="disabled")
+        self._set_status("Stoppe...", "orange")
+
+        def stop():
+            try:
+                stop_bridge_components()
+            except Exception as e:
+                log.error(f"Bridge stoppen fehlgeschlagen: {e}", exc_info=True)
+            self.root.after(0, self._on_bridge_stopped)
+
+        threading.Thread(target=stop, daemon=True, name="bridge-stop").start()
+
+    def _on_bridge_stopped(self, reset_status=True):
         self._bridge_running = False
-        self.bridge_toggle_btn.configure(text="Bridge starten")
-        self._set_status("Gestoppt", "gray")
+        self.bridge_toggle_btn.configure(text="Bridge starten", state="normal")
+        if reset_status:
+            self._set_status("Gestoppt", "gray")
 
     def _on_minimize(self, event=None):
         if event and hasattr(event, "widget") and event.widget == self.root:
