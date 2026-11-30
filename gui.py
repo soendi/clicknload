@@ -520,7 +520,7 @@ class MainWindow:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("ClickNLoad Bridge")
-        self.root.geometry("800x630")
+        self.root.geometry("800x640")
         self.root.minsize(700, 500)
         self.root.configure(bg=self.BG)
 
