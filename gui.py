@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk
 import customtkinter as ctk
 import threading
 import logging
@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.1"
+CURRENT_VERSION = "2.2.2.2"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -850,10 +850,10 @@ class MainWindow:
             log.warning(f"Tray-Menue Aktualisierung fehlgeschlagen: {e}")
 
     def _show_about(self):
-        messagebox.showinfo("\u00dcber ClickNLoad Bridge",
-                             f"ClickNLoad Bridge v{CURRENT_VERSION}\n\n"
-                             "Leitet CNL2/DLC-Links an MyJDownloader weiter.\n\n"
-                              "\u00a9 Lukas Sonderegger")
+        self._show_info("\u00dcber ClickNLoad Bridge",
+                        f"ClickNLoad Bridge v{CURRENT_VERSION}\n\n"
+                        "Leitet CNL2/DLC-Links an MyJDownloader weiter.\n\n"
+                        "\u00a9 Lukas Sonderegger")
 
     def _load_config(self):
         try:
@@ -1143,25 +1143,115 @@ class MainWindow:
                         self._remote_version = remote
                         self.root.after(0, lambda: self._show_update_dialog(remote))
                     else:
-                        self.root.after(0, lambda v=remote: messagebox.showinfo(
+                        self.root.after(0, lambda v=remote: self._show_info(
                             "Update", f"Neue Version v{v} verf\u00fcgbar,\n"
                                       f"aber der Build ist noch nicht abgeschlossen.\n"
-                                      f"Bitte spÃƒÂ¤ter erneut versuchen."))
+                                      f"Bitte später erneut versuchen."))
                     return
 
-            self.root.after(0, lambda: messagebox.showinfo(
+            self.root.after(0, lambda: self._show_info(
                 "Update", f"Kein Update verf\u00fcgbar (v{CURRENT_VERSION})"))
         except Exception as e:
-            self.root.after(0, lambda: messagebox.showerror(
+            self.root.after(0, lambda: self._show_info(
                 "Update-Fehler", str(e)))
 
     def _show_update_dialog(self, version):
-        result = messagebox.askyesno("Update verf\u00fcgbar",
-                                      f"Neue Version v{version} verf\u00fcgbar.\n"
-                                      f"Aktuell: v{CURRENT_VERSION}\n\n"
-                                      "Herunterladen und installieren?")
-        if result:
+        if self._ask_yes_no(
+                "Update verf\u00fcgbar",
+                f"Neue Version v{version} verf\u00fcgbar.\n"
+                f"Aktuell: v{CURRENT_VERSION}\n\n"
+                "Herunterladen und installieren?"):
             self._download_and_install(version)
+
+    def _show_info(self, title, message):
+        """Infofenster im App-Design (Ersatz fuer messagebox.showinfo)."""
+        self._show_dialog(title, message, [("OK", "ok", True)])
+
+    def _ask_yes_no(self, title, message):
+        """Ja/Nein-Abfrage im App-Design; True bei Ja."""
+        return self._show_dialog(
+            title, message,
+            [("Nein", "no", False), ("Ja, installieren", "yes", True)]) == "yes"
+
+    def _show_dialog(self, title, message, buttons):
+        """Modaler Dialog im App-Design.
+
+        Ersetzt die nativen messagebox-Dialoge: die haengen am Hauptfenster,
+        das im Tray-Betrieb ausgeblendet ist – dort kommen Klicks auf die
+        Knoepfe nicht zuverlaessig an. Ein eigenes Toplevel holt sich Fokus,
+        Topmost und Grab selbst.
+        buttons: Liste (Label, Rueckgabewert, primaer) von links nach rechts.
+        """
+        result = {"value": None}
+        dlg = tk.Toplevel(self.root)
+        dlg.withdraw()
+        dlg.title(title)
+        dlg.configure(bg=self.BG)
+        dlg.resizable(False, False)
+        dlg.attributes("-topmost", True)
+        try:
+            base = os.path.dirname(sys.argv[0]) if getattr(sys, 'frozen', False) else os.path.dirname(__file__)
+            ico = os.path.join(base, "icon.ico")
+            if os.path.exists(ico):
+                dlg.iconbitmap(ico)
+        except Exception:
+            pass
+
+        body = tk.Frame(dlg, bg=self.BG, padx=20, pady=16)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=title, bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 12, "bold"), anchor="w",
+                 justify="left").pack(fill="x")
+        tk.Label(body, text=message, bg=self.BG, fg=self.FG,
+                 font=("Segoe UI", 10), anchor="w", justify="left",
+                 wraplength=400).pack(fill="x", pady=(10, 14))
+
+        def choose(value):
+            result["value"] = value
+            dlg.destroy()
+
+        btn_row = tk.Frame(body, bg=self.BG)
+        btn_row.pack(fill="x")
+        primary_btn = None
+        for label, value, primary in reversed(buttons):
+            b = tk.Button(btn_row, text=label,
+                          command=lambda v=value: choose(v),
+                          bg=self.ACCENT if primary else self.BG3,
+                          fg=self.BG if primary else self.FG,
+                          activebackground=self.BG4, activeforeground=self.FG,
+                          font=("Segoe UI", 10, "bold" if primary else "normal"),
+                          relief="flat", bd=0, padx=18, pady=6, cursor="hand2")
+            b.pack(side="right", padx=(8, 0))
+            if primary:
+                primary_btn = b
+
+        default_value = next((v for _, v, p in buttons if p), buttons[-1][1])
+        cancel_value = next((v for _, v, p in buttons if not p), None)
+        dlg.bind("<Return>", lambda e: choose(default_value))
+        dlg.bind("<Escape>", lambda e: choose(cancel_value))
+        dlg.protocol("WM_DELETE_WINDOW", lambda: choose(cancel_value))
+
+        dlg.update_idletasks()
+        w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+        if self.root.winfo_viewable():
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+        else:
+            x = (dlg.winfo_screenwidth() - w) // 2
+            y = (dlg.winfo_screenheight() - h) // 2
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+        dlg.deiconify()
+        dlg.lift()
+        dlg.focus_force()
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        if primary_btn is not None:
+            primary_btn.focus_set()
+        self.root.wait_window(dlg)
+        return result["value"]
 
     def _download_and_install(self, version):
         exe_url = getattr(self, '_remote_exe_url',
@@ -1221,7 +1311,7 @@ class MainWindow:
             except Exception as e:
                 self.root.after(0, lambda: (
                     win.destroy(),
-                    messagebox.showerror("Fehler", f"Download fehlgeschlagen:\n{e}")
+                    self._show_info("Fehler", f"Download fehlgeschlagen:\n{e}")
                 ))
 
         threading.Thread(target=do_download, daemon=True).start()
