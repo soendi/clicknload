@@ -2,6 +2,7 @@
 
 import base64
 import os
+import socket
 import threading
 import time
 import urllib.request
@@ -23,6 +24,17 @@ class FakeJDownloader:
 
     def types(self):
         return [typ for typ, _inhalt, _autostart in self.calls]
+
+
+@pytest.fixture(autouse=True)
+def frischer_bridge_zustand(monkeypatch):
+    """Jeder Test startet mit leerem Server-/Watcher-Zustand."""
+    monkeypatch.setattr(main, "_servers", [])
+    monkeypatch.setattr(main, "_port80_server", None)
+    monkeypatch.setattr(main, "_watcher_stop", None)
+    monkeypatch.setattr(main, "_watcher_thread", None)
+    monkeypatch.setattr(main, "myjd", None)
+    monkeypatch.setattr(main, "config", None)
 
 
 @pytest.fixture
@@ -134,3 +146,108 @@ class TestDlcEndpunkt:
         _post(f"{bridge_url}/dlc?type=zip",
               "b64=" + base64.b64encode(inhalt).decode("ascii"))
         assert fake_jd.calls == [("dlc", inhalt, False)]
+
+
+class FakeMyJDownloader:
+    """Steht für MyJDownloader, damit start_bridge_components keinen Login braucht."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def connect(self):
+        pass
+
+    def list_devices(self):
+        return []
+
+
+@pytest.fixture
+def startbare_bridge(monkeypatch):
+    """Macht start_bridge_components ohne Netz, GUI und Logdatei startbar."""
+    import myjd
+
+    monkeypatch.setattr(myjd, "MyJDownloader", FakeMyJDownloader)
+    monkeypatch.setattr(main, "setup_logging", lambda: None)
+
+
+def _cfg(port):
+    return {"myjd_email": "a", "myjd_password": "b", "myjd_device_name": "c",
+            "cnl_port": port, "autostart_downloads": False}
+
+
+class TestStoppPfad:
+    def test_stopp_ohne_laufenden_server_blockiert_nicht(self):
+        server = main.ThreadedHTTPServer(("127.0.0.1", 0), main.CNLHandler)
+        port = server.server_address[1]
+        main._servers.append(server)
+
+        start = time.monotonic()
+        main.stop_bridge_components()
+        dauer = time.monotonic() - start
+
+        assert dauer < 2.0, "Stopp wartet auf einen Server, der nie lief"
+        assert main._servers == []
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", port))  # Port ist wieder frei
+
+    def test_stopp_beendet_laufenden_server(self):
+        server = main.ThreadedHTTPServer(("127.0.0.1", 0), main.CNLHandler)
+        main._servers.append(server)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        frist = time.time() + 5
+        while not server.serving and time.time() < frist:
+            time.sleep(0.01)
+        assert server.serving
+
+        main.stop_bridge_components()
+        thread.join(timeout=5)
+
+        assert not thread.is_alive()
+        assert server.serving is False
+
+    def test_fehlgeschlagener_start_raeumt_auf(self, startbare_bridge, monkeypatch):
+        def watcher_kaputt(*args, **kwargs):
+            raise RuntimeError("Watcher-Start fehlgeschlagen")
+
+        monkeypatch.setattr(main, "start_container_watcher", watcher_kaputt)
+        with pytest.raises(RuntimeError, match="Watcher-Start fehlgeschlagen"):
+            main.start_bridge_components(_cfg(0))
+
+        assert main._servers == []
+        assert main._port80_server is None
+
+
+class TestPortBelegt:
+    def test_9666_nennt_jdownloader_und_loesung(self):
+        fehler = main._port_busy_error(9666, OSError("[WinError 10048] ..."))
+
+        assert isinstance(fehler, main.BridgeStartError)
+        assert "Port 9666" in str(fehler)
+        assert "JDownloader" in str(fehler)
+        assert len(str(fehler)) <= 70, "Meldung passt sonst nicht in die Statuszeile"
+        for hinweis in ("JDownloader beenden", "Erweiterungen", "anderen Port"):
+            assert hinweis in fehler.details
+
+    def test_anderer_port_nennt_port_und_loesung(self):
+        fehler = main._port_busy_error(12345, OSError("belegt"))
+
+        assert str(fehler) == "Port 12345 ist bereits belegt"
+        assert "freien Port" in fehler.details
+
+    def test_belegter_port_wird_als_bridgefehler_gemeldet(self, startbare_bridge):
+        blocker = socket.socket()
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        port = blocker.getsockname()[1]
+        try:
+            with pytest.raises(main.BridgeStartError) as fehler:
+                main.start_bridge_components(_cfg(port))
+        finally:
+            blocker.close()
+
+        assert "belegt" in str(fehler.value)
+        assert isinstance(fehler.value.__cause__, OSError)
+        assert main._servers == []
+        assert main._port80_server is None
