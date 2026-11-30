@@ -121,6 +121,9 @@ def check_package_and_notify(package_name, link_count, autostart_enabled=True):
     t.start()
     log.debug(f"Paket-Prüf-Thread gestartet für '{package_name}'")
 
+# Container-Dateien, die der Downloads-Watcher automatisch verarbeitet
+CONTAINER_EXTS = {f".{container_type}": container_type for container_type in CONTAINER_TYPES}
+
 # Wartezeit bis zum erneuten Versuch einer fehlgeschlagenen .dlc (verdoppelt sich je Fehlversuch)
 DLC_RETRY_DELAY = 5 * 60
 DLC_RETRY_MAX_DELAY = 60 * 60
@@ -162,7 +165,7 @@ def _start_dlc_followup(before, autostart, label):
                      daemon=True, name="dlc-followup").start()
 
 def _dlc_file_is_stable(full, pending):
-    """Prüft, ob eine .dlc fertig geschrieben ist (Größe seit letztem Durchlauf unverändert)."""
+    """Prüft, ob eine Container-Datei fertig geschrieben ist (Größe unverändert)."""
     try:
         size = os.stat(full).st_size
     except OSError:
@@ -172,13 +175,14 @@ def _dlc_file_is_stable(full, pending):
     if pending.get(full) != size:
         # Erster Fund oder Datei wird noch geschrieben -> nächsten Durchlauf abwarten
         pending[full] = size
-        log.info(f"DLC-Watcher: '{os.path.basename(full)}' wird noch geschrieben ({size} Bytes) – warte")
+        log.info(f"Container-Watcher: '{os.path.basename(full)}' wird noch geschrieben "
+                 f"({size} Bytes) – warte")
         return False
     pending.pop(full, None)
     return True
 
-def start_dlc_watcher(download_folder=None):
-    """Überwacht einen Ordner auf neue .dlc-Dateien und verarbeitet sie."""
+def start_container_watcher(download_folder=None):
+    """Überwacht einen Ordner auf neue Container-Dateien (.dlc/.ccf/.rsdf)."""
     global myjd, config
     
     if download_folder is None:
@@ -186,7 +190,7 @@ def start_dlc_watcher(download_folder=None):
     
     # Stelle sicher dass der Ordner existiert
     if not os.path.isdir(download_folder):
-        log.warning(f"DLC-Watcher: Ordner '{download_folder}' existiert nicht")
+        log.warning(f"Container-Watcher: Ordner '{download_folder}' existiert nicht")
         return
     
     # Merke bereits gesehene Dateien (Set von Dateinamen oder Timestamps)
@@ -195,16 +199,17 @@ def start_dlc_watcher(download_folder=None):
     pending = {}
     # Pfad -> (Fehlversuche, Zeitpunkt des nächsten Versuchs) für fehlgeschlagene Dateien
     retries = {}
-    # Initial-Scan: merke existierende .dlc-Dateien
+    # Initial-Scan: merke existierende Container-Dateien
     try:
         for f in os.listdir(download_folder):
-            if f.lower().endswith('.dlc'):
+            if os.path.splitext(f)[1].lower() in CONTAINER_EXTS:
                 full = os.path.join(download_folder, f)
                 seen_files.add(full)
     except Exception:
         pass
     
-    log.info(f"DLC-Watcher gestartet auf '{download_folder}'")
+    log.info(f"Container-Watcher gestartet auf '{download_folder}'")
+    log.info(f"Beobachtete Endungen: {', '.join(sorted(CONTAINER_EXTS))}")
     
     def _watch():
         while True:
@@ -219,7 +224,8 @@ def start_dlc_watcher(download_folder=None):
                     continue
                 
                 for f in os.listdir(download_folder):
-                    if not f.lower().endswith('.dlc'):
+                    container_type = CONTAINER_EXTS.get(os.path.splitext(f)[1].lower())
+                    if not container_type:
                         continue
                     full = os.path.join(download_folder, f)
                     if full in seen_files:
@@ -237,16 +243,18 @@ def start_dlc_watcher(download_folder=None):
                         with open(full, 'rb') as fh:
                             dlc_content = fh.read()
                         try:
-                            _, packages = myjd.add_dlc(
-                                dlc_content, autostart=config.get("autostart_downloads", True))
+                            _, packages = myjd.add_container(
+                                container_type, dlc_content,
+                                autostart=config.get("autostart_downloads", True))
                         except DlcAcceptedError as e:
                             # Container liegt bereits bei JDownloader: nicht erneut hochladen,
                             # aber Verschieben/Starten im Hintergrund nachholen.
-                            log.warning(f"DLC-Watcher: '{f}' angenommen, danach Fehler: {e} – "
+                            log.warning(f"Container-Watcher: '{f}' angenommen, danach Fehler: {e} – "
                                         f"Nachbereitung läuft im Hintergrund")
                             _start_dlc_followup(e.before, e.autostart, f)
                         else:
-                            log.info(f"DLC-Watcher: '{f}' verarbeitet ({len(packages)} Paket(e))")
+                            log.info(f"Container-Watcher: '{f}' ({container_type.upper()}) "
+                                     f"verarbeitet ({len(packages)} Paket(e))")
                             for pkg in packages:
                                 show_transfer_toast(pkg.get("name", f), pkg.get("link_count", 0),
                                                     config.get("autostart_downloads", True))
@@ -255,21 +263,22 @@ def start_dlc_watcher(download_folder=None):
                         attempts += 1
                         delay = _retry_delay(attempts)
                         retries[full] = (attempts, time.time() + delay)
-                        log.error(f"DLC-Watcher: Fehler bei '{f}' (Versuch {attempts}): {e} – "
+                        log.error(f"Container-Watcher: Fehler bei '{f}' "
+                                  f"({container_type.upper()}, Versuch {attempts}): {e} – "
                                   f"nächster Versuch in {max(1, delay // 60)} min")
                         continue
 
                     # Übertragen: Datei entfernen und als erledigt merken
                     try:
                         os.remove(full)
-                        log.info(f"DLC-Watcher: '{f}' gelöscht")
+                        log.info(f"Container-Watcher: '{f}' gelöscht")
                     except Exception as e:
-                        log.warning(f"DLC-Watcher: '{f}' konnte nicht gelöscht werden: {e}")
+                        log.warning(f"Container-Watcher: '{f}' konnte nicht gelöscht werden: {e}")
                     seen_files.add(full)
                     retries.pop(full, None)
             
             except Exception as e:
-                log.error(f"DLC-Watcher-Fehler: {e}")
+                log.error(f"Container-Watcher-Fehler: {e}")
                 time.sleep(10)
     
     t = threading.Thread(target=_watch, daemon=True)
@@ -356,8 +365,8 @@ def start_bridge_components(cfg):
     except Exception as e:
         log.debug(f"Port 80 nicht verfuegbar: {e}")
 
-    # Starte DLC-Ordner-Watcher (Downloads-Verzeichnis)
-    start_dlc_watcher()
+    # Starte Container-Ordner-Watcher (Downloads-Verzeichnis)
+    start_container_watcher()
 
     return server
 
