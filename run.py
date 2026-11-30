@@ -29,6 +29,8 @@ INSTALL_DIR = os.path.join(
 LEGACY_INSTALL_DIR = r"C:\Program Files\ClickNLoad Bridge"
 INSTALL_DIRS = (INSTALL_DIR, LEGACY_INSTALL_DIR)
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE = APP_KEY
 
 
 def find_installed_exe():
@@ -129,8 +131,9 @@ def handle_uninstall(from_gui=False):
 
     log.info("Deinstalliere ...")
 
-    # 1. Autostart entfernen
+    # 1. Autostart entfernen (Registry-Wert und Task aus alten Versionen)
     subprocess.run(["schtasks", "/delete", "/tn", APP_NAME, "/f"], capture_output=True, timeout=10)
+    run_value_delete()
     startup_dir = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
     for name in ("ClickNLoad Bridge.lnk", "Click'n'Load Bridge.lnk"):
         path = os.path.join(startup_dir, name)
@@ -230,54 +233,86 @@ def install():
     return True
 
 
-def setup_autostart():
-    target = find_installed_exe() or EXE_PATH
-    task_name = APP_NAME
-    import getpass
-    username = getpass.getuser()
-    script = (
-        f"$action = New-ScheduledTaskAction -Execute '{target}' -Argument '/start'; "
-        f"$trigger = New-ScheduledTaskTrigger -AtLogOn; "
-        "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
-        f"$principal = New-ScheduledTaskPrincipal -UserId '{username}' -RunLevel Highest -LogonType Interactive; "
-        f"Register-ScheduledTask -TaskName '{task_name}' -Action $action "
-        f"-Trigger $trigger -Principal $principal -Settings $settings -Force"
-    )
+def run_value_write(cmd):
+    import winreg
+    key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE)
+    try:
+        winreg.SetValueEx(key, AUTOSTART_VALUE, 0, winreg.REG_SZ, cmd)
+    finally:
+        winreg.CloseKey(key)
+
+
+def run_value_delete():
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            winreg.DeleteValue(key, AUTOSTART_VALUE)
+        finally:
+            winreg.CloseKey(key)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def run_value_exists():
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ)
+        try:
+            winreg.QueryValueEx(key, AUTOSTART_VALUE)
+            return True
+        except FileNotFoundError:
+            return False
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return False
+
+
+def remove_autostart_task():
+    """Entfernt den Autostart-Task aus Versionen bis 2.2.2.3."""
+    script = f"Unregister-ScheduledTask -TaskName '{APP_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
     try:
         subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                       capture_output=True, timeout=15, check=True)
-        log.info(f"Autostart-Aufgabe angelegt: {task_name}")
+                       capture_output=True, timeout=10)
         return True
-    except subprocess.CalledProcessError as e:
-        err = e.stderr.decode("utf-8", errors="replace") if e.stderr else str(e)
-        log.warning(f"Autostart fehlgeschlagen: {err}")
-        return False
     except Exception as e:
-        log.warning(f"Autostart fehlgeschlagen: {e}")
+        log.warning(f"Alten Autostart-Task entfernen fehlgeschlagen: {e}")
         return False
+
+
+def setup_autostart():
+    """Autostart ueber die Registry (HKCU Run) - ohne Aufgabenplanung, ohne Adminrechte."""
+    target = find_installed_exe() or EXE_PATH
+    try:
+        run_value_write(f'"{target}" /start')
+        log.info("Autostart via Registry aktiviert")
+        ok = True
+    except Exception as e:
+        log.warning(f"Autostart-Registry fehlgeschlagen: {e}")
+        ok = False
+    remove_autostart_task()
+    return ok
 
 
 def remove_autostart():
-    task_name = APP_NAME
-    script = f"Unregister-ScheduledTask -TaskName '{task_name}' -Confirm:$false -ErrorAction SilentlyContinue"
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                       capture_output=True, timeout=10, check=True)
-        log.info(f"Autostart-Aufgabe entfernt: {task_name}")
-        return True
-    except Exception as e:
-        log.warning(f"Autostart entfernen fehlgeschlagen: {e}")
-        return False
+    run_value_delete()
+    remove_autostart_task()
+    log.info("Autostart entfernt (Registry-Wert und alter Task)")
+    return True
 
 
 def is_autostart_enabled():
-    task_name = APP_NAME
-    script = f"Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty State"
+    if run_value_exists():
+        return True
+    # Fallback fuer Installationen bis 2.2.2.3 (Aufgabenplanung)
+    script = f"Get-ScheduledTask -TaskName '{APP_NAME}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty State"
     try:
         result = subprocess.run(["powershell", "-NoProfile", "-Command", script],
                                 capture_output=True, timeout=10, text=True)
-        state = result.stdout.strip()
-        return state in ("Ready", "Running", "Queued")
+        return result.stdout.strip() in ("Ready", "Running", "Queued")
     except Exception:
         return False
 
@@ -606,7 +641,7 @@ def show_setup_wizard(prefill=None):
         if autostart_var.get():
             setup_autostart()
         else:
-            subprocess.run(["schtasks", "/delete", "/tn", APP_NAME, "/f"], capture_output=True, timeout=10)
+            remove_autostart()
 
         if startup_lnk_var.get():
             setup_startup_shortcut()

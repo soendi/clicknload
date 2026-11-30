@@ -1,5 +1,5 @@
 #define MyAppName "ClickNLoad Bridge"
-#define MyAppVersion "2.2.2.3"
+#define MyAppVersion "2.2.2.4"
 #define MyAppPublisher "Lukas Sonderegger"
 #define MyAppURL "https://github.com/soendi/clicknload"
 #define MyAppExeName "ClickNLoadBridge.exe"
@@ -55,6 +55,9 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "/start"; Description: ""; Flags:
 ; Bewusst HKCU: Setup laeuft ohne Adminrechte (PrivilegesRequired=lowest),
 ; HKLM waere nicht beschreibbar ("Zugriff verweigert", RegCreateKeyEx code 5).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"; Flags: uninsdeletekey
+; Autostart ueber die Registry (HKCU\...\Run) statt Aufgabenplanung:
+; kein Task in der Aufgabenplanungsbibliothek, keine Adminrechte noetig.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ClickNLoadBridge"; ValueData: """{app}\ClickNLoadBridge.exe"" /start"; Tasks: autostart; Flags: uninsdeletevalue
 ; App-Einstellungen in HKCU (wird bei Deinstallation entfernt, bei Update beibehalten)
 Root: HKCU; Subkey: "Software\ClickNLoadBridge"; Flags: uninsdeletekey
 
@@ -64,18 +67,6 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "/uninstall"; Flags: runhidden
 [Code]
 const
   APP_NAME = 'ClickNLoad Bridge';
-
-procedure CreateAutostartTask(ExePath: String);
-var
-  ResultCode: Integer;
-begin
-  Exec('powershell', '-NoProfile -Command "'
-    + '$action = New-ScheduledTaskAction -Execute ''' + ExePath + ''' -Argument ''/start'';'
-    + '$trigger = New-ScheduledTaskTrigger -AtLogon;'
-    + '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 0);'
-    + 'Register-ScheduledTask -TaskName ''' + APP_NAME + ''' -Action $action -Trigger $trigger -Settings $settings -Force"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-end;
 
 procedure RemoveAutostartTask;
 var
@@ -95,14 +86,12 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
-var
-  ExePath: String;
 begin
   if CurStep = ssPostInstall then
   begin
-    ExePath := ExpandConstant('{app}\{#MyAppExeName}');
-    if IsTaskSelected('autostart') then
-      CreateAutostartTask(ExePath);
+    { Autostart liegt jetzt in HKCU\...\Run ([Registry], Task "autostart").
+      Den Task aus frueheren Versionen entfernen, sonst startet die App doppelt. }
+    RemoveAutostartTask;
     if IsTaskSelected('systray') then
       SetSystrayRegistry;
   end;

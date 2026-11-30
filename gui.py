@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.3"
+CURRENT_VERSION = "2.2.2.4"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -276,6 +276,15 @@ def is_autostart_enabled():
         return False
 
 
+def _delete_legacy_task():
+    """Entfernt den Autostart-Task aus Versionen bis 2.2.2.3 (jetzt Registry-Wert)."""
+    try:
+        subprocess.run(["schtasks", "/delete", "/tn", "ClickNLoad Bridge", "/f"],
+                       capture_output=True, timeout=10)
+    except Exception as e:
+        log.warning(f"Alten Autostart-Task entfernen fehlgeschlagen: {e}")
+
+
 def setup_autostart():
     try:
         if getattr(sys, 'frozen', False):
@@ -284,8 +293,11 @@ def setup_autostart():
             exe = os.path.abspath(sys.argv[0])
         cmd = f'"{exe}" /start'
         key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE)
-        winreg.SetValueEx(key, "ClickNLoadBridge", 0, winreg.REG_SZ, cmd)
-        winreg.CloseKey(key)
+        try:
+            winreg.SetValueEx(key, "ClickNLoadBridge", 0, winreg.REG_SZ, cmd)
+        finally:
+            winreg.CloseKey(key)
+        _delete_legacy_task()
         log.info("Autostart via Registry aktiviert")
         return True
     except Exception as e:
@@ -294,17 +306,21 @@ def setup_autostart():
 
 
 def remove_autostart():
+    ok = True
     try:
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE)
-        winreg.DeleteValue(key, "ClickNLoadBridge")
-        winreg.CloseKey(key)
+        try:
+            winreg.DeleteValue(key, "ClickNLoadBridge")
+        finally:
+            winreg.CloseKey(key)
         log.info("Autostart via Registry entfernt")
-        return True
     except FileNotFoundError:
-        return True
+        pass
     except Exception as e:
         log.warning(f"Autostart-Registry entfernen fehlgeschlagen: {e}")
-        return False
+        ok = False
+    _delete_legacy_task()
+    return ok
 
 
 class LogHandler(logging.Handler):
