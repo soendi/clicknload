@@ -11,19 +11,28 @@ log = logging.getLogger("cnl")
 requests.adapters.DEFAULT_RETRIES = 3
 
 
-def _container_data_url(dlc_content):
+# Container-Formate, die JDownloader per /linkgrabberv2/addContainer versteht.
+CONTAINER_TYPES = ("dlc", "ccf", "rsdf")
+
+
+def _container_data_url(dlc_content, container_type="dlc"):
     """Verpackt Container-Inhalt als Data-URL.
 
     JDownloader liest den 'content'-Parameter von /linkgrabberv2/addContainer
     per getInputStreamFromBase64DataURL() ein und verlangt dort die Form
     '...;base64,<base64>'. Reines Base64 wird mit 'Invalid DataURL'
-    abgewiesen und die API antwortet mit INTERNAL_SERVER_ERROR.
+    abgewiesen und die API antwortet mit INTERNAL_SERVER_ERROR. Den Typ wertet
+    JDownloader als Dateiendung aus (dlc/ccf/rsdf).
     """
     if isinstance(dlc_content, str):
         dlc_bytes = dlc_content.encode("utf-8")
     else:
         dlc_bytes = dlc_content
-    return "data:application/dlc;base64," + base64.b64encode(dlc_bytes).decode()
+    container_type = (container_type or "dlc").lower()
+    if container_type not in CONTAINER_TYPES:
+        raise ValueError(f"Unbekannter Container-Typ: {container_type}")
+    return (f"data:application/{container_type};base64,"
+            + base64.b64encode(dlc_bytes).decode())
 
 # Fehlerarten, bei denen eine Neuverbindung helfen kann (Session/Verbindung).
 _RECONNECT_ERRORS = tuple(
@@ -307,6 +316,10 @@ class MyJDownloader:
             return False
 
     def add_dlc(self, dlc_content, autostart=False):
+        """DLC-Container hinzufuegen (Abkuerzung fuer add_container)."""
+        return self.add_container("dlc", dlc_content, autostart=autostart)
+
+    def add_container(self, container_type, dlc_content, autostart=False):
         self._ensure_connected()
         lg = self._device.linkgrabber
 
@@ -315,10 +328,12 @@ class MyJDownloader:
         before = {p.get("uuid"): p.get("childCount", 0)
                   for p in (self._call(lg.query_packages) or [])}
 
-        content = _container_data_url(dlc_content)
-        log.info(f"Sende DLC ({len(content)} Bytes Data-URL) an '{self.device_name}'")
-        result = self._call(lg.add_container, "dlc", content)
-        log.info(f"DLC Job-ID: {result.get('id') if isinstance(result, dict) else None}")
+        content = _container_data_url(dlc_content, container_type)
+        log.info(f"Sende {container_type.upper()} ({len(content)} Bytes Data-URL) "
+                 f"an '{self.device_name}'")
+        result = self._call(lg.add_container, container_type, content)
+        log.info(f"{container_type.upper()} Job-ID: "
+                 f"{result.get('id') if isinstance(result, dict) else None}")
 
         for attempt in range(10 if autostart else 1):
             time.sleep(3)

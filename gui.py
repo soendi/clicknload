@@ -225,7 +225,7 @@ class ToastManager:
         
         _animate_step()
 
-CURRENT_VERSION = "2.2.2.6"
+CURRENT_VERSION = "2.2.2.7"
 RELEASES_API = "https://api.github.com/repos/soendi/clicknload/releases?per_page=10"
 
 REGISTRY_KEY = r"Software\ClickNLoadBridge"
@@ -323,10 +323,12 @@ def remove_autostart():
     return ok
 
 
-DLC_PROGID = "ClickNLoadBridge.dlc"
-DLC_EXT_KEY = r"Software\Classes\.dlc"
-DLC_PROGID_KEY = r"Software\Classes\ClickNLoadBridge.dlc"
-DLC_USERCHOICE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.dlc\UserChoice"
+# Container-Formate, die JDownloader versteht und die wir zuordnen koennen
+CONTAINER_EXTS = (".dlc", ".ccf", ".rsdf")
+
+
+def _container_progid(ext):
+    return "ClickNLoadBridge" + ext
 
 
 def _notify_assoc_changed():
@@ -343,60 +345,73 @@ def _dlc_command():
 
 
 def is_dlc_association_enabled():
-    try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0, winreg.KEY_READ)
+    """True, wenn .dlc, .ccf und .rsdf auf die Bridge zeigen."""
+    for ext in CONTAINER_EXTS:
+        progid = _container_progid(ext)
         try:
-            progid, _ = winreg.QueryValueEx(key, "")
-        finally:
-            winreg.CloseKey(key)
-        if progid != DLC_PROGID:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}", 0,
+                                 winreg.KEY_READ)
+            try:
+                value, _ = winreg.QueryValueEx(key, "")
+            finally:
+                winreg.CloseKey(key)
+            if value != progid:
+                return False
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                 f"Software\\Classes\\{progid}\\shell\\open\\command", 0,
+                                 winreg.KEY_READ)
+            try:
+                command, _ = winreg.QueryValueEx(key, "")
+            finally:
+                winreg.CloseKey(key)
+            if "/dlc" not in command:
+                return False
+        except OSError:
             return False
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                             DLC_PROGID_KEY + r"\shell\open\command", 0, winreg.KEY_READ)
-        try:
-            command, _ = winreg.QueryValueEx(key, "")
-        finally:
-            winreg.CloseKey(key)
-        return "/dlc" in command
-    except OSError:
-        return False
+    return True
 
 
 def setup_dlc_association():
-    """.dlc-Dateizuordnung pro Benutzer (HKCU) - ohne Adminrechte."""
+    """Container-Zuordnungen (.dlc/.ccf/.rsdf) pro Benutzer - ohne Adminrechte."""
     try:
         exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0])
-        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0, winreg.KEY_SET_VALUE)
-        try:
-            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, DLC_PROGID)
-        finally:
-            winreg.CloseKey(key)
-
-        for path, values in (
-            (DLC_PROGID_KEY, {"": "DLC-Container", "FriendlyTypeName": "DLC-Container"}),
-            (DLC_PROGID_KEY + r"\DefaultIcon", {"": f'"{exe}",0'}),
-            (DLC_PROGID_KEY + r"\shell\open\command", {"": _dlc_command()}),
-        ):
-            key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, path)
+        for ext in CONTAINER_EXTS:
+            progid = _container_progid(ext)
+            key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}", 0,
+                                     winreg.KEY_SET_VALUE)
             try:
-                for name, value in values.items():
-                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, progid)
             finally:
                 winreg.CloseKey(key)
 
+            label = f"{ext[1:].upper()}-Container"
+            for path, values in (
+                (f"Software\\Classes\\{progid}", {"": label, "FriendlyTypeName": label}),
+                (f"Software\\Classes\\{progid}\\DefaultIcon", {"": f'"{exe}",0'}),
+                (f"Software\\Classes\\{progid}\\shell\\open\\command", {"": _dlc_command()}),
+            ):
+                key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, path)
+                try:
+                    for name, value in values.items():
+                        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+                finally:
+                    winreg.CloseKey(key)
+
         registry_write("dlc_assoc", "1")
         _notify_assoc_changed()
-        log.info(".dlc-Dateizuordnung aktiviert")
+        log.info("Container-Zuordnungen aktiviert (.dlc/.ccf/.rsdf)")
         return True
     except Exception as e:
-        log.warning(f".dlc-Dateizuordnung fehlgeschlagen: {e}")
+        log.warning(f"Container-Zuordnung fehlgeschlagen: {e}")
         return False
 
 
-def _dlc_userchoice_progid():
-    """ProgID, den Windows fuer .dlc tatsaechlich verwendet (ueberstimmt Classes)."""
+def _dlc_userchoice_progid(ext):
+    """ProgID, den Windows fuer die Endung tatsaechlich verwendet (ueberstimmt Classes)."""
+    path = (r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+            + "\\" + ext + r"\UserChoice")
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_USERCHOICE_KEY, 0, winreg.KEY_READ)
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ)
         try:
             progid, _ = winreg.QueryValueEx(key, "ProgId")
             return progid
@@ -407,33 +422,35 @@ def _dlc_userchoice_progid():
 
 
 def remove_dlc_association():
-    cleared = False
-    try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0,
-                             winreg.KEY_READ | winreg.KEY_SET_VALUE)
-        try:
-            try:
-                value, _ = winreg.QueryValueEx(key, "")
-            except FileNotFoundError:
-                value = None
-            # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
-            if value == DLC_PROGID:
-                winreg.DeleteValue(key, "")
-                cleared = True
-        finally:
-            winreg.CloseKey(key)
-    except OSError:
-        pass
+    cleared = []
     ok = True
-    try:
-        subprocess.run(["reg", "delete", f"HKCU\\{DLC_PROGID_KEY}", "/f"],
-                       capture_output=True, timeout=10)
-    except Exception as e:
-        log.warning(f".dlc-ProgID entfernen fehlgeschlagen: {e}")
-        ok = False
+    for ext in CONTAINER_EXTS:
+        progid = _container_progid(ext)
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}", 0,
+                                 winreg.KEY_READ | winreg.KEY_SET_VALUE)
+            try:
+                try:
+                    value, _ = winreg.QueryValueEx(key, "")
+                except FileNotFoundError:
+                    value = None
+                # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
+                if value == progid:
+                    winreg.DeleteValue(key, "")
+                    cleared.append(ext)
+            finally:
+                winreg.CloseKey(key)
+        except OSError:
+            pass
+        try:
+            subprocess.run(["reg", "delete", f"HKCU\\Software\\Classes\\{progid}", "/f"],
+                           capture_output=True, timeout=10)
+        except Exception as e:
+            log.warning(f"{progid} entfernen fehlgeschlagen: {e}")
+            ok = False
     registry_write("dlc_assoc", "0")
     _notify_assoc_changed()
-    log.info(".dlc-Dateizuordnung entfernt" if cleared else ".dlc-Dateizuordnung war nicht gesetzt")
+    log.info("Container-Zuordnung entfernt: %s" % (", ".join(cleared) if cleared else "keine gesetzt"))
     return ok
 
 
@@ -844,7 +861,7 @@ class MainWindow:
         row += 1
 
         self.dlc_assoc_var = tk.BooleanVar(value=is_dlc_association_enabled())
-        chk(main, ".dlc-Dateien mit ClickNLoad Bridge \u00f6ffnen", self.dlc_assoc_var,
+        chk(main, ".dlc/.ccf/.rsdf mit ClickNLoad Bridge \u00f6ffnen", self.dlc_assoc_var,
             self._on_toggle_dlc_assoc).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
 
@@ -886,15 +903,19 @@ class MainWindow:
             if not setup_dlc_association():
                 self.dlc_assoc_var.set(False)
                 return
-            other = _dlc_userchoice_progid()
-            if other and other != DLC_PROGID:
+            conflicts = [(ext, _dlc_userchoice_progid(ext)) for ext in CONTAINER_EXTS]
+            conflicts = [(ext, progid) for ext, progid in conflicts
+                         if progid and progid != _container_progid(ext)]
+            if conflicts:
                 from tkinter import messagebox
+                details = "\n".join(f"{ext}: {progid}" for ext, progid in conflicts)
                 messagebox.showinfo(
                     "Dateizuordnung",
-                    ".dlc ist in Windows bereits einer anderen App zugeordnet "
-                    f"({other}).\n\nDie Zuordnung zu ClickNLoad Bridge ist gesetzt, "
-                    "Windows verwendet aber weiterhin die andere App.\n\n"
-                    "Umstellung: Rechtsklick auf eine .dlc-Datei > \"\u00d6ffnen mit\" > "
+                    "Diese Container-Endungen sind in Windows bereits einer anderen "
+                    f"App zugeordnet:\n\n{details}\n\n"
+                    "Die Zuordnung zu ClickNLoad Bridge ist gesetzt, Windows verwendet "
+                    "aber weiterhin die andere App.\n\n"
+                    "Umstellung: Rechtsklick auf die Datei > \"\u00d6ffnen mit\" > "
                     "\"Andere App\" > ClickNLoad Bridge.")
         else:
             remove_dlc_association()

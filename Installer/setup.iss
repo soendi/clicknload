@@ -1,5 +1,5 @@
 #define MyAppName "ClickNLoad Bridge"
-#define MyAppVersion "2.2.2.6"
+#define MyAppVersion "2.2.2.7"
 #define MyAppPublisher "Lukas Sonderegger"
 #define MyAppURL "https://github.com/soendi/clicknload"
 #define MyAppExeName "ClickNLoadBridge.exe"
@@ -71,6 +71,20 @@ Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc"; ValueType: string; 
 Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "DLC-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
 Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"",0"; Flags: uninsdeletekey; Check: DlcAssociationWanted
 Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.dlc\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"" /dlc ""%1"""; Flags: uninsdeletekey; Check: DlcAssociationWanted
+
+; CCF und RSDF: gleiche Zuordnung, JDownloader erkennt den Typ an der Endung.
+Root: HKCU; Subkey: "Software\Classes\.ccf"; ValueType: string; ValueName: ""; ValueData: "ClickNLoadBridge.ccf"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\.ccf\OpenWithProgids"; ValueType: none; ValueName: "ClickNLoadBridge.ccf"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.ccf"; ValueType: string; ValueName: ""; ValueData: "CCF-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.ccf"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "CCF-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.ccf\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"",0"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.ccf\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"" /dlc ""%1"""; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\.rsdf"; ValueType: string; ValueName: ""; ValueData: "ClickNLoadBridge.rsdf"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\.rsdf\OpenWithProgids"; ValueType: none; ValueName: "ClickNLoadBridge.rsdf"; Flags: uninsdeletevalue; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.rsdf"; ValueType: string; ValueName: ""; ValueData: "RSDF-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.rsdf"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "RSDF-Container"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.rsdf\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"",0"; Flags: uninsdeletekey; Check: DlcAssociationWanted
+Root: HKCU; Subkey: "Software\Classes\ClickNLoadBridge.rsdf\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ClickNLoadBridge.exe"" /dlc ""%1"""; Flags: uninsdeletekey; Check: DlcAssociationWanted
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "/uninstall"; Flags: runhidden

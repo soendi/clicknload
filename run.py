@@ -31,10 +31,12 @@ INSTALL_DIRS = (INSTALL_DIR, LEGACY_INSTALL_DIR)
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClickNLoadBridge"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE = APP_KEY
-# .dlc-Dateizuordnung pro Benutzer (HKCU\Software\Classes), ohne Adminrechte
-DLC_PROGID = "ClickNLoadBridge.dlc"
-DLC_EXT_KEY = r"Software\Classes\.dlc"
-DLC_PROGID_KEY = r"Software\Classes\ClickNLoadBridge.dlc"
+# Container-Zuordnung pro Benutzer (HKCU\Software\Classes), ohne Adminrechte
+CONTAINER_TYPES = {".dlc": "dlc", ".ccf": "ccf", ".rsdf": "rsdf"}
+
+
+def _container_progid(container_type):
+    return f"ClickNLoadBridge.{container_type}"
 
 
 def find_installed_exe():
@@ -326,34 +328,36 @@ def is_autostart_enabled():
 
 
 def remove_dlc_association():
-    """.dlc-Dateizuordnung (HKCU, pro Benutzer) entfernen - ohne Adminrechte."""
+    """Container-Zuordnungen (.dlc/.ccf/.rsdf, HKCU) entfernen - ohne Adminrechte."""
     import winreg
-    cleared = False
-    try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, DLC_EXT_KEY, 0,
-                             winreg.KEY_READ | winreg.KEY_SET_VALUE)
+    cleared = []
+    for ext, container_type in CONTAINER_TYPES.items():
+        progid = _container_progid(container_type)
         try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}", 0,
+                                 winreg.KEY_READ | winreg.KEY_SET_VALUE)
             try:
-                value, _ = winreg.QueryValueEx(key, "")
-            except FileNotFoundError:
-                value = None
-            # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
-            if value == DLC_PROGID:
-                winreg.DeleteValue(key, "")
-                cleared = True
-        finally:
-            winreg.CloseKey(key)
-    except OSError:
-        pass
+                try:
+                    value, _ = winreg.QueryValueEx(key, "")
+                except FileNotFoundError:
+                    value = None
+                # Nur unsere eigene Zuordnung freigeben, fremde Eintraege bleiben stehen.
+                if value == progid:
+                    winreg.DeleteValue(key, "")
+                    cleared.append(ext)
+            finally:
+                winreg.CloseKey(key)
+        except OSError:
+            pass
 
-    subprocess.run(["reg", "delete", f"HKCU\\{DLC_PROGID_KEY}", "/f"],
-                   capture_output=True, timeout=10)
+        subprocess.run(["reg", "delete", f"HKCU\\Software\\Classes\\{progid}", "/f"],
+                       capture_output=True, timeout=10)
     try:
         import ctypes
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
     except Exception:
         pass
-    log.info(".dlc-Dateizuordnung entfernt" if cleared else ".dlc-Dateizuordnung war nicht gesetzt")
+    log.info("Container-Zuordnung entfernt: %s" % (", ".join(cleared) if cleared else "keine gesetzt"))
     return True
 
 
@@ -377,25 +381,31 @@ def _bridge_is_running():
         return False
 
 
-def _send_dlc_to_bridge(dlc_content):
+def _send_dlc_to_bridge(dlc_content, container_type="dlc"):
     """Uebergibt den Container an die laufende Bridge (gleicher Weg wie der Watcher)."""
+    import base64
+    import urllib.parse
     import urllib.request
-    request = urllib.request.Request(f"http://127.0.0.1:{_bridge_port()}/dlc",
-                                     data=dlc_content, method="POST")
+    # Base64 im Body: funktioniert auch fuer binaere Container (CCF/RSDF).
+    body = "b64=" + urllib.parse.quote(base64.b64encode(dlc_content).decode())
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{_bridge_port()}/dlc?type={container_type}",
+        data=body.encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
     # Grosszuegig: bei aktivem Autostart wartet die Bridge auf die neuen Pakete.
     with urllib.request.urlopen(request, timeout=120) as resp:
         return json.loads(resp.read().decode("utf-8", "ignore") or "{}")
 
 
-def _send_dlc_direct(dlc_content, cfg):
+def _send_dlc_direct(dlc_content, cfg, container_type="dlc"):
     """Sendet die Datei ohne laufende Bridge direkt an MyJDownloader."""
     from myjd import MyJDownloader, DlcAcceptedError
     client = MyJDownloader(cfg["myjd_email"], cfg["myjd_password"], cfg["myjd_device_name"])
     client.connect()
     client.list_devices()
     try:
-        _, packages = client.add_dlc(dlc_content,
-                                     autostart=cfg.get("autostart_downloads", True))
+        _, packages = client.add_container(container_type, dlc_content,
+                                           autostart=cfg.get("autostart_downloads", True))
         return packages, None
     except DlcAcceptedError as e:
         log.warning(f"Container angenommen, Nachbereitung fehlgeschlagen: {e}")
@@ -436,7 +446,7 @@ def _show_dlc_toast(packages, warning=None):
         return
 
     if packages:
-        name = packages[0].get("name", "DLC-Paket")
+        name = packages[0].get("name", "Container-Paket")
         if len(packages) > 1:
             name = f"{name} (+{len(packages) - 1} weitere)"
         line1 = name[:65]
@@ -475,16 +485,23 @@ def _show_dlc_toast(packages, warning=None):
             pass
 
 
-def handle_dlc_file(path):
-    """Verarbeitet eine per Doppelklick geoeffnete .dlc-Datei.
+def handle_container_file(path):
+    """Verarbeitet eine per Doppelklick geoeffnete Container-Datei.
 
-    Laeuft die Bridge bereits, wird die Datei an deren /dlc-Endpunkt uebergeben
-    (gleicher Weg wie der Downloads-Watcher, inklusive Toast). Sonst wird sie
-    direkt an MyJDownloader geschickt.
+    Unterstuetzt .dlc, .ccf und .rsdf. Laeuft die Bridge bereits, wird die Datei
+    an deren /dlc-Endpunkt uebergeben (gleicher Weg wie der Downloads-Watcher,
+    inklusive Toast). Sonst wird sie direkt an MyJDownloader geschickt.
     """
     path = (path or "").strip().strip('"')
     if not path:
-        _dlc_message("ClickNLoad Bridge", "Es wurde keine .dlc-Datei uebergeben.")
+        _dlc_message("ClickNLoad Bridge", "Es wurde keine Container-Datei uebergeben.")
+        return
+
+    container_type = CONTAINER_TYPES.get(os.path.splitext(path)[1].lower())
+    if not container_type:
+        _dlc_message("ClickNLoad Bridge",
+                     f"Nicht unterstuetzter Container-Typ:\n\n{path}\n\n"
+                     "Unterstuetzt werden .dlc, .ccf und .rsdf.")
         return
 
     if not os.path.isfile(path):
@@ -500,11 +517,11 @@ def handle_dlc_file(path):
         _dlc_message("ClickNLoad Bridge", f"Die Datei konnte nicht gelesen werden:\n\n{e}")
         return
 
-    log.info(f".dlc per Doppelklick: {path} ({len(dlc_content)} Bytes)")
+    log.info(f"{container_type.upper()} per Doppelklick: {path} ({len(dlc_content)} Bytes)")
 
     if _bridge_is_running():
         try:
-            _send_dlc_to_bridge(dlc_content)
+            _send_dlc_to_bridge(dlc_content, container_type)
         except Exception as e:
             # Kein zweiter Sendeversuch: der Container kann trotz Fehlermeldung
             # schon angenommen sein, ein erneuter Upload erzeugt Duplikate.
@@ -524,7 +541,7 @@ def handle_dlc_file(path):
         return
 
     try:
-        packages, warning = _send_dlc_direct(dlc_content, cfg)
+        packages, warning = _send_dlc_direct(dlc_content, cfg, container_type)
     except Exception as e:
         _dlc_message("Uebertragung fehlgeschlagen",
                      f"Die .dlc konnte nicht an MyJDownloader uebergeben werden:\n\n{e}")
@@ -907,7 +924,7 @@ def main():
     # Doppelklick auf eine .dlc zuerst behandeln: der taskkill unten wuerde sonst
     # die laufende Bridge beenden, bevor die Datei uebergeben ist.
     if len(sys.argv) > 1 and sys.argv[1].lower() == "/dlc":
-        handle_dlc_file(sys.argv[2] if len(sys.argv) > 2 else "")
+        handle_container_file(sys.argv[2] if len(sys.argv) > 2 else "")
         return
 
     subprocess.run(["taskkill", "/f", "/fi", f"PID ne {os.getpid()}", "/im", "ClickNLoadBridge.exe"],

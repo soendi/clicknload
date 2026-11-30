@@ -12,7 +12,7 @@ import urllib.parse
 import re
 import queue
 
-from myjd import DlcAcceptedError
+from myjd import DlcAcceptedError, CONTAINER_TYPES
 
 log = logging.getLogger("cnl")
 
@@ -412,14 +412,18 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
         log.info(f"POST body: {raw[:800]}")
 
         try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            query = urllib.parse.parse_qs(parsed.query)
             cnl_paths = ('/cnl2', '/cnl', '/addurl', '/')
-            if self.path in cnl_paths:
+            if path in cnl_paths:
                 self.handle_cnl2(raw)
-            elif self.path == '/flash/addcrypted2':
+            elif path == '/flash/addcrypted2':
                 self.handle_addcrypted2(raw)
-            elif self.path == '/dlc':
-                self.handle_dlc(raw)
-            elif self.path == '/api/links':
+            elif path == '/dlc':
+                # ?type=dlc|ccf|rsdf, Standard ist dlc (alte Erweiterungen)
+                self.handle_dlc(raw, query.get('type', ['dlc'])[0].lower())
+            elif path == '/api/links':
                 self.handle_api_links(raw)
             else:
                 log.info(f"Unbekannter POST-Pfad: {self.path} data={raw[:200]}")
@@ -617,15 +621,25 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok", "count": len(urls)}).encode())
 
-    def handle_dlc(self, raw):
+    def handle_dlc(self, raw, container_type='dlc'):
+        if container_type not in CONTAINER_TYPES:
+            container_type = 'dlc'
         dlc_content = raw
-        if raw.startswith('dlc='):
+        if raw.startswith('b64='):
+            # Binaersicherer Weg: Base64 im Body (App-interne Uebergabe)
+            try:
+                dlc_content = base64.b64decode(urllib.parse.unquote(raw[4:]))
+            except Exception as e:
+                log.warning(f"b64-Dekodierung fehlgeschlagen: {e}")
+                dlc_content = b""
+        elif raw.startswith('dlc='):
             dlc_content = urllib.parse.unquote(raw[4:])
-        log.info(f"DLC empfangen ({len(dlc_content)} Bytes)")
+        log.info(f"{container_type.upper()} empfangen ({len(dlc_content)} Bytes)")
 
         hint = None
         try:
-            _, packages = myjd.add_dlc(dlc_content, autostart=config.get("autostart_downloads", True))
+            _, packages = myjd.add_container(container_type, dlc_content,
+                                             autostart=config.get("autostart_downloads", True))
         except DlcAcceptedError as e:
             # Container liegt bereits bei JDownloader – ein erneuter Upload des
             # Clients würde doppelte Pakete anlegen, also Erfolg mit Hinweis melden.
@@ -633,11 +647,11 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             packages = []
             hint = ("Container wurde von JDownloader angenommen, die Paketabfrage schlug aber fehl. "
                     "Bitte nicht erneut senden – Verschieben/Starten wird nachgeholt.")
-            _start_dlc_followup(e.before, e.autostart, "DLC")
+            _start_dlc_followup(e.before, e.autostart, container_type.upper())
 
         # Check each package status and show toast
         for pkg in packages:
-            pkg_name = pkg.get("name", "DLC Paket")
+            pkg_name = pkg.get("name", f"{container_type.upper()} Paket")
             link_count = pkg.get("link_count", 0)
             show_transfer_toast(pkg_name, link_count, config.get("autostart_downloads", True))
             check_package_and_notify(pkg_name, link_count, config.get("autostart_downloads", True))
