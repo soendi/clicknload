@@ -25,7 +25,7 @@ class FakeJDownloader:
         return {}, []
 
     def add_links(self, urls, package_name=None, passwords=None, autostart=False):
-        self.links.append((urls, package_name, autostart))
+        self.links.append((urls, package_name, passwords, autostart))
         return {"id": "job"}
 
     def check_package_status(self, package_name, wait_seconds=2):
@@ -143,13 +143,13 @@ class TestCorsPreflight:
         status, kopf = _options(f"{bridge_url}/flash/add", {
             "Origin": "https://example.org",
             "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "content-type, x-requested-with",
+            "Access-Control-Request-Headers": "content-type, x-referer",
         })
 
         assert status == 200
         assert kopf["Access-Control-Allow-Origin"] == "*"
         assert "POST" in kopf["Access-Control-Allow-Methods"]
-        assert kopf["Access-Control-Allow-Headers"] == "content-type, x-requested-with"
+        assert kopf["Access-Control-Allow-Headers"] == "content-type, x-referer"
         assert kopf["Access-Control-Allow-Private-Network"] == "true"
 
     def test_preflight_ohne_angefragte_header_bleibt_nuetzlich(self, bridge_url):
@@ -160,12 +160,20 @@ class TestCorsPreflight:
 
 class TestFlashEndpunkt:
     def test_flash_add_uebergibt_linkliste(self, bridge_url, fake_jd):
-        links = "http://example.org/a\nhttp://example.org/b"
-        status, _ = _post(f"{bridge_url}/flash/add",
-                          "urls=" + urllib.parse.quote(links))
+        # Aufbau wie bei hide.cx: form-encoded mit source/package/urls/submit.
+        links = "http://example.org/a\r\nhttp://example.org/b"
+        body = urllib.parse.urlencode({
+            "source": "https://example.org/container/1",
+            "package": "Ein.Paket.German.1080p",
+            "urls": links,
+            "passwords": "",
+            "submit": "true",
+        })
+        status, _ = _post(f"{bridge_url}/flash/add", body)
 
         assert status == 200
-        assert fake_jd.links == [(links.split("\n"), "a", False)]
+        assert fake_jd.links == [(["http://example.org/a", "http://example.org/b"],
+                                  "Ein.Paket.German.1080p", None, False)]
 
     def test_flash_add_verschluesselt_geht_an_addcrypted(self, bridge_url, monkeypatch):
         aufrufe = []

@@ -266,9 +266,9 @@ ABOUT_SECTIONS = (
         "(Port einstellbar); JDownloader selbst muss daf\u00fcr keinen Port \u00f6ffnen.",
     )),
     ("Das kann es", (
-        "- Click'n'Load: nimmt Anfragen an /cnl2, /addurl und /flash/addcrypted2 "
-        "entgegen und entschl\u00fcsselt auch AES-verschl\u00fcsselte \u00dcbergaben (etwa von "
-        "filecrypt) samt Passw\u00f6rtern.",
+        "- Click'n'Load: nimmt Anfragen an /cnl2, /addurl, /flash/add und "
+        "/flash/addcrypted2 entgegen und entschl\u00fcsselt auch AES-verschl\u00fcsselte "
+        "\u00dcbergaben (etwa von filecrypt) samt Passw\u00f6rtern.",
         "- Container: .dlc, .ccf und .rsdf \u00f6ffnen per Doppelklick, aus dem "
         "Downloads-Ordner (Watcher) oder durch \u00dcbergeben an das Programm.",
         "- Linkgrabber: Links landen als Paket im Linkgrabber von JDownloader und "

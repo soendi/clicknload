@@ -728,13 +728,18 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             return
 
         log.info(f"CNL2: {len(urls)} URLs")
-        # Erzeuge Paketnamen aus erstem Link (Dateiname ohne Extension)
-        first_name = urls[0].split('/')[-1].rsplit('.', 1)[0] if '/' in urls[0] else urls[0]
-        result = myjd.add_links(urls, package_name=first_name, autostart=config.get("autostart_downloads", True))
+        params = urllib.parse.parse_qs(raw)
+        passwords = (params.get('passwords') or [''])[0] or None
+        # CNL1 schickt den Paketnamen mit ('package='), sonst aus dem ersten Link.
+        package = (params.get('package') or [''])[0].strip()
+        if not package:
+            package = urls[0].split('/')[-1].rsplit('.', 1)[0] if '/' in urls[0] else urls[0]
+        result = myjd.add_links(urls, package_name=package, passwords=passwords,
+                                autostart=config.get("autostart_downloads", True))
         log.info(f"Linkgrabber Job: {result.get('id')}")
 
         # Zeige Toast mit erzeugtem Paketnamen
-        show_transfer_toast(first_name, len(urls), config.get("autostart_downloads", True))
+        show_transfer_toast(package, len(urls), config.get("autostart_downloads", True))
 
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
