@@ -5,6 +5,7 @@ import os
 import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -17,10 +18,18 @@ class FakeJDownloader:
 
     def __init__(self):
         self.calls = []
+        self.links = []
 
     def add_container(self, container_type, content, autostart=False):
         self.calls.append((container_type, content, autostart))
         return {}, []
+
+    def add_links(self, urls, package_name=None, passwords=None, autostart=False):
+        self.links.append((urls, package_name, autostart))
+        return {"id": "job"}
+
+    def check_package_status(self, package_name, wait_seconds=2):
+        return {"found": False}
 
     def types(self):
         return [typ for typ, _inhalt, _autostart in self.calls]
@@ -119,6 +128,57 @@ def _post(url, body):
     anfrage = urllib.request.Request(url, data=body.encode("utf-8"), method="POST")
     with urllib.request.urlopen(anfrage, timeout=5) as antwort:
         return antwort.status, antwort.read()
+
+
+def _options(url, headers):
+    anfrage = urllib.request.Request(url, method="OPTIONS")
+    for name, value in headers.items():
+        anfrage.add_header(name, value)
+    with urllib.request.urlopen(anfrage, timeout=5) as antwort:
+        return antwort.status, antwort.headers
+
+
+class TestCorsPreflight:
+    def test_preflight_erlaubt_angefragte_header(self, bridge_url):
+        status, kopf = _options(f"{bridge_url}/flash/add", {
+            "Origin": "https://example.org",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-requested-with",
+        })
+
+        assert status == 200
+        assert kopf["Access-Control-Allow-Origin"] == "*"
+        assert "POST" in kopf["Access-Control-Allow-Methods"]
+        assert kopf["Access-Control-Allow-Headers"] == "content-type, x-requested-with"
+        assert kopf["Access-Control-Allow-Private-Network"] == "true"
+
+    def test_preflight_ohne_angefragte_header_bleibt_nuetzlich(self, bridge_url):
+        _, kopf = _options(f"{bridge_url}/flash/add", {"Origin": "https://example.org"})
+
+        assert "Content-Type" in kopf["Access-Control-Allow-Headers"]
+
+
+class TestFlashEndpunkt:
+    def test_flash_add_uebergibt_linkliste(self, bridge_url, fake_jd):
+        links = "http://example.org/a\nhttp://example.org/b"
+        status, _ = _post(f"{bridge_url}/flash/add",
+                          "urls=" + urllib.parse.quote(links))
+
+        assert status == 200
+        assert fake_jd.links == [(links.split("\n"), "a", False)]
+
+    def test_flash_add_verschluesselt_geht_an_addcrypted(self, bridge_url, monkeypatch):
+        aufrufe = []
+
+        def fake_addcrypted(handler, raw):
+            aufrufe.append(raw)
+            handler.send_response(200)
+            handler.end_headers()
+
+        monkeypatch.setattr(main.CNLHandler, "handle_addcrypted2", fake_addcrypted)
+        _post(f"{bridge_url}/flash/add", "crypted=abc&jk=def")
+
+        assert aufrufe == ["crypted=abc&jk=def"]
 
 
 class TestDlcEndpunkt:

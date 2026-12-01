@@ -593,13 +593,22 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
         log.info(f"HTTP: {fmt % args}")
 
     def _cors_headers(self):
+        # Der Browser schickt im Preflight, welche Header die Seite setzen will.
+        # Erlaubt man einen davon nicht, blockiert er den eigentlichen POST -
+        # im Log steht dann nur noch die OPTIONS-Zeile.
+        requested = self.headers.get('Access-Control-Request-Headers')
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Allow-Headers',
+                         requested or 'Content-Type, X-Requested-With')
         self.send_header('Access-Control-Max-Age', '86400')
+        # Private-Network-Access-Preflight (aeltere Chromium-Versionen).
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
 
     def do_OPTIONS(self):
-        log.info(f"OPTIONS {self.path}")
+        log.info(f"OPTIONS {self.path} origin={self.headers.get('Origin')} "
+                 f"headers={self.headers.get('Access-Control-Request-Headers')} "
+                 f"pna={self.headers.get('Access-Control-Request-Private-Network')}")
         self.send_response(200)
         self._cors_headers()
         self.end_headers()
@@ -617,8 +626,13 @@ class CNLHandler(http.server.BaseHTTPRequestHandler):
             cnl_paths = ('/cnl2', '/cnl', '/addurl', '/')
             if path in cnl_paths:
                 self.handle_cnl2(raw)
-            elif path == '/flash/addcrypted2':
-                self.handle_addcrypted2(raw)
+            elif path in ('/flash/add', '/flash/addcrypted', '/flash/addcrypted2'):
+                # Click'n'Load 1 schickt ihre Daten direkt an /flash/add - je nach
+                # Seite als Linkliste oder als verschluesselten Block.
+                if 'crypted=' in raw and 'jk=' in raw:
+                    self.handle_addcrypted2(raw)
+                else:
+                    self.handle_cnl2(raw)
             elif path == '/dlc':
                 # ?type=dlc|ccf|rsdf, Standard ist dlc (alte Erweiterungen)
                 self.handle_dlc(raw, query.get('type', ['dlc'])[0].lower())
